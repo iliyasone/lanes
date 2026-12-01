@@ -175,6 +175,15 @@ Lanes runs; quitting puts the setting back.
 
 ![A window flying into the taskbar](docs/screenshots/20-minimizing.png)
 
+### Brightness keys
+
+On an Apple keyboard the keys with the small and the big sun (F1 and F2) dim and brighten the
+screen as on a Mac: sixteen steps from full down to 0, and held, they keep going. Windows sees
+them as F1 and F2 and never sees the Fn key, so while an Apple keyboard is plugged in, F1 and F2
+are brightness keys on every keyboard; with Ctrl, Shift, Alt or Win held they are F1 and F2 as
+before. A screen whose brightness Windows cannot set (most external monitors) keeps F1 and F2
+as they are.
+
 ### Tray menu
 
 ![Tray menu](docs/screenshots/6-tray-menu.png)
@@ -290,6 +299,8 @@ click it.
   told of every move by a WinEvent hook. `TaskbarButtons.cs` knows which button is whose and
   takes the clicks on an app's button; `Engine.Flights.cs` flies minimized windows into the
   taskbar and back, with Windows' own animation off (`WindowAnimation.cs`).
+  `BrightnessKeys.cs` takes F1 and F2 from the same keyboard hook and sets the screen's
+  brightness through WMI; `Brightness.cs` in `Lanes.Core` has the steps.
   `AltTab.cs` is Alt+Tab, on a thread of its own: it takes its keys from the Win+Tab
   keyboard hook (`WinTab.cs`, which also takes Win+Ctrl+arrows), keeps the order apps were used in from a WinEvent hook, and
   draws its row of icons; `AppSwitch.cs` in `Lanes.Core` orders and groups the apps.

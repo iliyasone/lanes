@@ -130,6 +130,7 @@ sealed partial class Engine : IGestureSink
                 _altTab = new AltTab(this);
                 Desktops.Pin(_altTab.Handle);
                 _winTab = new WinTab(() => Post(ToggleOverview), _altTab.OnKey, KeySwitch, KeysReady);
+                BrightnessKeys.Start();
             }
             else Status?.Invoke("This Windows version is not supported");
             PrepareWallpapers();

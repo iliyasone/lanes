@@ -8,7 +8,8 @@ namespace Lanes;
 // which a Win key let go with no other key pressed would open, is held off by a key press that
 // means nothing (as PowerToys does). The same hook gives Alt+Tab its keys (see AltTab), and
 // takes Win+Ctrl+arrows from Windows, which knows only one row of desktops: Lanes moves along
-// your lane with left and right, to the lane above or below with up and down.
+// your lane with left and right, to the lane above or below with up and down. It also gives
+// an Apple keyboard's brightness keys their keys (see BrightnessKeys).
 sealed class WinTab
 {
     readonly Action _pressed;
@@ -45,6 +46,7 @@ sealed class WinTab
     {
         if (code >= 0 && _altTab(Marshal.ReadInt32(lParam), (int)wParam is 0x0100 or 0x0104)) return 1;
         if (code >= 0 && Arrow(Marshal.ReadInt32(lParam), (int)wParam is 0x0100 or 0x0104)) return 1;
+        if (code >= 0 && BrightnessKeys.OnKey(Marshal.ReadInt32(lParam), (int)wParam is 0x0100 or 0x0104, (Marshal.ReadInt32(lParam, 8) & 0x10 /* LLKHF_INJECTED */) != 0)) return 1;
         if (code >= 0 && Marshal.ReadInt32(lParam) == 0x09 /* VK_TAB */)
         {
             bool down = (int)wParam is 0x0100 or 0x0104;
