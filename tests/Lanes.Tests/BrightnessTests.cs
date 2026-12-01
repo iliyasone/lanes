@@ -4,23 +4,25 @@ using Xunit;
 public class BrightnessTests
 {
     [Theory]
-    [InlineData(50, 1, 56)]
-    [InlineData(50, -1, 44)]
-    [InlineData(6, -1, 0)]
+    [InlineData(53, 1, 60)]
+    [InlineData(53, -1, 47)]
+    [InlineData(50, 1, 53)]
+    [InlineData(50, -1, 47)]
+    [InlineData(7, -1, 0)]
     [InlineData(3, -1, 0)]
-    [InlineData(0, -1, 0)]
-    [InlineData(0, 1, 6)]
+    [InlineData(0, -1, Brightness.Off)]
+    [InlineData(Brightness.Off, -1, Brightness.Off)]
+    [InlineData(Brightness.Off, 1, 0)]
+    [InlineData(0, 1, 7)]
     [InlineData(97, 1, 100)]
     [InlineData(100, 1, 100)]
-    [InlineData(52, 1, 56)]
-    [InlineData(52, -1, 50)]
     public void ItStepsAsAMacDoes(int level, int way, int next) => Assert.Equal(next, Brightness.Next(level, way));
 
     [Fact]
     public void SixteenStepsGoFromFullToOff()
     {
         int level = 100, presses = 0;
-        while (level > 0 && presses < 20) { level = Brightness.Next(level, -1); presses++; }
+        while (level != Brightness.Off && presses < 20) { level = Brightness.Next(level, -1); presses++; }
         Assert.Equal(16, presses);
         while (level < 100 && presses < 40) { level = Brightness.Next(level, 1); presses++; }
         Assert.Equal(32, presses);
