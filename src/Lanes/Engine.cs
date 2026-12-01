@@ -37,6 +37,7 @@ sealed partial class Engine : IGestureSink
     readonly Dictionary<Guid, (ID2D1Bitmap1 Sharp, ID2D1Bitmap1 Blurred)> _wallpapers = new();
     // Whether a window covered the whole screen (the taskbar hidden) when the picture was taken.
     readonly Dictionary<Guid, bool> _fullScreen = new();
+    Dark _dark = null!;
     // Each desktop itself, wallpaper and icons, as the overview shows it under the windows.
     readonly Dictionary<Guid, (Pixels Pixels, long At)> _deskPixels = new();
     readonly Dictionary<Guid, ID2D1Bitmap1> _deskBitmaps = new();
@@ -100,6 +101,7 @@ sealed partial class Engine : IGestureSink
             _overlay = new Overlay();
             _map = new MapWindow();
             _flightWindow = new FlightWindow(inScreenshots: _demo);
+            _dark = new Dark();
             _overlay.PickArea();
             _picturesFor = _overlay.Area;
             _gfx = new Gfx();
@@ -119,6 +121,7 @@ sealed partial class Engine : IGestureSink
                 Desktops.Pin(_overlay.Handle);
                 Desktops.Pin(_map.Handle);
                 Desktops.Pin(_flightWindow.Handle);
+                Desktops.Pin(_dark.Handle);
                 ListenForMinimize();
                 WindowsPill.Repair();
                 VolumeWatch.Changed += () => Post(OnVolumeChanged);
@@ -130,7 +133,7 @@ sealed partial class Engine : IGestureSink
                 _altTab = new AltTab(this);
                 Desktops.Pin(_altTab.Handle);
                 _winTab = new WinTab(() => Post(ToggleOverview), _altTab.OnKey, KeySwitch, KeysReady);
-                BrightnessKeys.Start();
+                BrightnessKeys.Start(on => Post(() => _dark.Set(on)));
             }
             else Status?.Invoke("This Windows version is not supported");
             PrepareWallpapers();

@@ -7,12 +7,14 @@ using Lanes.Core;
 namespace Lanes;
 
 // The brightness keys of an Apple keyboard (F1 and F2, with the small and the big sun) dim and
-// brighten the screen as on a Mac, in sixteen steps down to 0. The keyboard tells its Fn key
-// only to a Mac, and Windows tells a keyboard hook no more than the key, not which keyboard
-// sent it (it reports the keyboard only after the hook has let the key through), so F1 and F2
-// without Ctrl, Shift, Alt or Win are taken from every keyboard while an Apple keyboard is
-// plugged in. The screen's brightness is set through WMI, as Settings does, on a thread of its
-// own: it takes tens of milliseconds, too long for the hook.
+// brighten the screen as on a Mac, in sixteen steps down to off. Windows' lowest brightness still
+// shows the picture, so the last step down covers the screen with black, as a Mac turns its
+// screen off (Dark). The keyboard tells its Fn key only to a Mac, and Windows tells a keyboard
+// hook no more than the key, not which keyboard sent it (it reports the keyboard only after the
+// hook has let the key through), so F1 and F2 without Ctrl, Shift, Alt or Win are taken from
+// every keyboard while an Apple keyboard is plugged in. The screen's brightness is set through
+// WMI, as Settings does, on a thread of its own: it takes tens of milliseconds, too long for the
+// hook.
 static class BrightnessKeys
 {
     static readonly BlockingCollection<int> Presses = new();
@@ -20,7 +22,14 @@ static class BrightnessKeys
     static volatile bool _works;
     static int _taken;
 
-    public static void Start() => new Thread(Work) { IsBackground = true, Name = "brightness" }.Start();
+    // Covers the screen with black, or takes the black away (on the engine thread).
+    static Action<bool> _dark = _ => { };
+
+    public static void Start(Action<bool> dark)
+    {
+        _dark = dark;
+        new Thread(Work) { IsBackground = true, Name = "brightness" }.Start();
+    }
 
     // From the keyboard hook: whether the key is taken. A taken press has its release taken too.
     public static bool OnKey(int vk, bool down, bool injected)
@@ -48,12 +57,27 @@ static class BrightnessKeys
         long readAt = Environment.TickCount64;
         foreach (int first in Presses.GetConsumingEnumerable())
         {
-            // The slider in Settings may have moved since the last press.
-            if (Environment.TickCount64 - readAt > 2000) level = Read() ?? level;
+            // The slider in Settings may have moved since the last press (off, only up).
+            if (Environment.TickCount64 - readAt > 2000 && Read() is int now && (level != Brightness.Off || now > 0))
+            {
+                if (level == Brightness.Off) _dark(false);
+                level = now;
+            }
+            int was = level;
             level = Brightness.Next(level, first);
             // Presses that came while the last one was being set go at once.
             while (Presses.TryTake(out int next)) level = Brightness.Next(level, next);
-            Set(level);
+            if (level == Brightness.Off)
+            {
+                if (was != Brightness.Off) _dark(true);
+                if (was > 0) Set(0);
+            }
+            else
+            {
+                if (was == Brightness.Off) _dark(false);
+                if (level != was) Set(level);
+            }
+            if (level != was) Log.Write($"brightness: {(level == Brightness.Off ? "off" : level)}");
             readAt = Environment.TickCount64;
         }
     }
