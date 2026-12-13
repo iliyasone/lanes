@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace Lanes;
 
@@ -43,6 +42,7 @@ static class Native
     [StructLayout(LayoutKind.Sequential)] public struct RAWINPUTHEADER { public uint Type, Size; public IntPtr Device, WParam; }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] public struct SIZE { public int Cx, Cy; }
+    [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint Size, Time; }
     [StructLayout(LayoutKind.Sequential)]
     public struct WINDOWPLACEMENT { public int Length, Flags, ShowCmd; public POINT MinPosition, MaxPosition; public RECT NormalPosition; }
     [StructLayout(LayoutKind.Sequential)] public struct BLENDFUNCTION { public byte Op, Flags, SourceConstantAlpha, AlphaFormat; }
@@ -89,8 +89,8 @@ static class Native
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc proc, IntPtr param);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern unsafe int GetWindowText(IntPtr hwnd, char* text, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern unsafe int GetClassName(IntPtr hwnd, char* name, int max);
     [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll")] public static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
@@ -108,6 +108,7 @@ static class Native
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
+    [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
     [DllImport("user32.dll")] public static extern IntPtr SetCapture(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool ReleaseCapture();
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
@@ -136,19 +137,88 @@ static class Native
     [DllImport("dwmapi.dll")] public static extern int DwmFlush();
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string? name);
+    [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] public static extern bool GetProcessTimes(IntPtr process, out long creation, out long exit, out long kernel, out long user);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern unsafe bool QueryFullProcessImageName(IntPtr process, uint flags, char* name, ref int size);
 
-    public static string WindowText(IntPtr hwnd)
+    public static unsafe string WindowText(IntPtr hwnd)
     {
-        var sb = new StringBuilder(256);
-        GetWindowText(hwnd, sb, sb.Capacity);
-        return sb.ToString();
+        char* buf = stackalloc char[256];
+        int n = GetWindowText(hwnd, buf, 256);
+        return n > 0 ? new string(buf, 0, n) : "";
     }
 
-    public static string ClassName(IntPtr hwnd)
+    public static unsafe string ClassName(IntPtr hwnd)
     {
-        var sb = new StringBuilder(256);
-        GetClassName(hwnd, sb, sb.Capacity);
-        return sb.ToString();
+        char* buf = stackalloc char[256];
+        int n = GetClassName(hwnd, buf, 256);
+        return n > 0 ? new string(buf, 0, n) : "";
+    }
+
+    public static unsafe bool IsTaskbarClass(IntPtr hwnd)
+    {
+        char* buf = stackalloc char[64];
+        int n = GetClassName(hwnd, buf, 64);
+        if (n <= 0) return false;
+        var span = new ReadOnlySpan<char>(buf, n);
+        return span.SequenceEqual("Shell_TrayWnd") || span.SequenceEqual("Shell_SecondaryTrayWnd");
+    }
+
+    public static unsafe bool IsShellClass(IntPtr hwnd)
+    {
+        char* buf = stackalloc char[64];
+        int n = GetClassName(hwnd, buf, 64);
+        if (n <= 0) return false;
+        var span = new ReadOnlySpan<char>(buf, n);
+        return span.SequenceEqual("Progman")
+            || span.SequenceEqual("WorkerW")
+            || span.SequenceEqual("Shell_TrayWnd")
+            || span.SequenceEqual("Shell_SecondaryTrayWnd")
+            || span.SequenceEqual("Windows.UI.Core.CoreWindow")
+            || span.SequenceEqual("XamlExplorerHostIslandWindow");
+    }
+
+    public static unsafe bool IsBuiltInTopmostClass(IntPtr hwnd)
+    {
+        char* buf = stackalloc char[64];
+        int n = GetClassName(hwnd, buf, 64);
+        if (n <= 0) return false;
+        var span = new ReadOnlySpan<char>(buf, n);
+        return span.SequenceEqual("Shell_TrayWnd")
+            || span.SequenceEqual("Shell_SecondaryTrayWnd")
+            || span.SequenceEqual("Progman")
+            || span.SequenceEqual("WorkerW")
+            || span.SequenceEqual("XamlExplorerHostIslandWindow")
+            || span.SequenceEqual("Shell_InputSwitchTopLevelWindow")
+            || span.SequenceEqual("TaskListThumbnailWnd")
+            || span.SequenceEqual("NotifyIconOverflowWindow")
+            || span.SequenceEqual("TopLevelWindowForOverflowXamlIsland")
+            || span.SequenceEqual("Windows.UI.Core.CoreWindow");
+    }
+
+    // Milliseconds since the last mouse or keyboard input anywhere on the desktop.
+    public static uint IdleInputMs()
+    {
+        var info = new LASTINPUTINFO { Size = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
+        return GetLastInputInfo(ref info) ? unchecked((uint)Environment.TickCount - info.Time) : 0;
+    }
+
+    // Fast exe path + creation time lookup without Process.MainModule (which enumerates all DLLs).
+    public static unsafe (string? Path, long CreationTime) QueryProcessInfo(uint pid)
+    {
+        IntPtr p = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (p == IntPtr.Zero) return (null, 0);
+        try
+        {
+            long created = 0;
+            GetProcessTimes(p, out created, out _, out _, out _);
+            char* buf = stackalloc char[512];
+            int n = 512;
+            string? path = QueryFullProcessImageName(p, 0, buf, ref n) && n > 0 ? new string(buf, 0, n) : null;
+            return (path, created);
+        }
+        finally { CloseHandle(p); }
     }
 
     public static bool Cloaked(IntPtr hwnd) => DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int c, 4) == 0 && c != 0;

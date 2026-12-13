@@ -10,7 +10,7 @@ namespace Lanes;
 // takes Win+Ctrl+arrows from Windows, which knows only one row of desktops: Lanes moves along
 // your lane with left and right, to the lane above or below with up and down. It also gives
 // an Apple keyboard's brightness keys their keys (see BrightnessKeys).
-sealed class WinTab
+sealed class WinTab : IDisposable
 {
     readonly Action _pressed;
     readonly Func<int, bool, bool> _altTab;
@@ -18,6 +18,7 @@ sealed class WinTab
     readonly Action _arrowsReady;
     IntPtr _hook;
     HookProc? _proc;
+    uint _threadId;
     bool _taken;
     int _arrowTaken;
 
@@ -30,8 +31,15 @@ sealed class WinTab
         new Thread(HookLoop) { IsBackground = true, Name = "win+tab" }.Start();
     }
 
+    public void Dispose()
+    {
+        uint tid = _threadId;
+        if (tid != 0) PostThreadMessage(tid, 0x0012 /* WM_QUIT */, IntPtr.Zero, IntPtr.Zero);
+    }
+
     void HookLoop()
     {
+        _threadId = GetCurrentThreadId();
         _proc = OnKey;
         _hook = SetWindowsHookEx(13 /* WH_KEYBOARD_LL */, _proc, Native.GetModuleHandle(null), 0);
         if (_hook == IntPtr.Zero) { Log.Write("win+tab: no keyboard hook"); return; }
@@ -40,6 +48,7 @@ sealed class WinTab
             MessageLoop.TranslateMessage(ref msg);
             MessageLoop.DispatchMessage(ref msg);
         }
+        if (_hook != IntPtr.Zero) { UnhookWindowsHookEx(_hook); _hook = IntPtr.Zero; }
     }
 
     IntPtr OnKey(int code, IntPtr wParam, IntPtr lParam)
@@ -104,7 +113,10 @@ sealed class WinTab
 
     delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr module, uint thread);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
     [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, int msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
 }

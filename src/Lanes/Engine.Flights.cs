@@ -127,7 +127,7 @@ sealed partial class Engine
             // Once Windows is there: on the thread that switched.
             Switches.Add(() => AppWindows.Activate(window));
             _pillX = _pillAside = null;
-            LingerPill(p => DrawPill(p, desk, null, 0, 0, 1), Now);
+            LingerPill((span, p) => DrawPill(span, p, desk, null, 0, 0, 1), Now);
             Log.Write($"brought a window on desktop {Desktops.IndexOf(desk) + 1}: went there");
             return;
         }

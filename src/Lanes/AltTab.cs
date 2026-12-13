@@ -13,9 +13,9 @@ namespace Lanes;
 // goes to the one picked, on whatever desktop it is. The keys come from WinTab's keyboard hook,
 // which only decides what to keep from Windows and passes the rest to a thread of this switcher's
 // own: that thread keeps the order apps were used in, the icons, and draws the panel.
-sealed class AltTab
+sealed class AltTab : IDisposable
 {
-    const int Begin = WM_USER + 1, Move = WM_USER + 2, Go = WM_USER + 3, Cancel = WM_USER + 4;
+    const int Begin = WM_USER + 1, Move = WM_USER + 2, Go = WM_USER + 3, Cancel = WM_USER + 4, Quit = WM_USER + 5;
     const int ShowTimer = 1, FadeTimer = 2, PreloadTimer = 3;
     const float Icon = 96, Pad = 12, Margin = 16, Band = 30, Radius = 22;
 
@@ -25,6 +25,7 @@ sealed class AltTab
     readonly ManualResetEventSlim _ready = new();
     Panel _panel = null!;
     WinEventProc? _proc;
+    IntPtr _hook;
     IntPtr _window;
 
     // The keyboard hook's own state: whether this switcher has the keys.
@@ -47,6 +48,11 @@ sealed class AltTab
         t.SetApartmentState(ApartmentState.STA);
         t.Start();
         _ready.Wait(5000);
+    }
+
+    public void Dispose()
+    {
+        if (_window != IntPtr.Zero) PostMessage(_window, Quit, IntPtr.Zero, IntPtr.Zero);
     }
 
     // ---------- the keys, on the keyboard hook's thread ----------
@@ -98,8 +104,9 @@ sealed class AltTab
             _panel = new Panel(this);
             _window = _panel.Handle;
             _proc = OnForeground;
-            SetWinEventHook(0x0003 /* EVENT_SYSTEM_FOREGROUND */, 0x0003, IntPtr.Zero, _proc, 0, 0, 0 /* WINEVENT_OUTOFCONTEXT */ | 2 /* WINEVENT_SKIPOWNPROCESS */);
+            _hook = SetWinEventHook(0x0003 /* EVENT_SYSTEM_FOREGROUND */, 0x0003, IntPtr.Zero, _proc, 0, 0, 0 /* WINEVENT_OUTOFCONTEXT */ | 2 /* WINEVENT_SKIPOWNPROCESS */);
             _recent.Front(GetAncestor(GetForegroundWindow(), GA_ROOTOWNER));
+            // Preload open apps once after startup; further icons load on foreground change or Alt+Tab.
             SetTimer(_window, PreloadTimer, 3000, IntPtr.Zero);
         }
         catch (Exception e) { Log.Write($"alt+tab: {e}"); }
@@ -109,10 +116,23 @@ sealed class AltTab
             MessageLoop.TranslateMessage(ref msg);
             MessageLoop.DispatchMessage(ref msg);
         }
+        if (_hook != IntPtr.Zero) { UnhookWinEvent(_hook); _hook = IntPtr.Zero; }
+        foreach (var (_, (bmp, _)) in _icons) bmp?.Dispose();
+        _icons.Clear();
+        _panel?.DestroyHandle();
     }
 
-    void OnForeground(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time) =>
-        _recent.Front(GetAncestor(hwnd, GA_ROOTOWNER));
+    void OnForeground(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time)
+    {
+        var root = GetAncestor(hwnd, GA_ROOTOWNER);
+        _recent.Front(root);
+        // Lazily warm this app's icon when it becomes active instead of polling all windows every 3 s.
+        if (_apps == null && root != IntPtr.Zero && IsWindowVisible(root) && AppWindows.IsAppKind(root))
+        {
+            string id = AppIds.Of(root) ?? AppWindows.AppName(root);
+            if (!_icons.ContainsKey(id)) IconOf(new SwitchApp(id, new[] { root }));
+        }
+    }
 
     void OnMessage(int msg, int arg)
     {
@@ -124,12 +144,14 @@ sealed class AltTab
                 case Move: Step(arg); break;
                 case Go: Finish(go: true); break;
                 case Cancel: Finish(go: false); break;
+                case Quit: PostQuitMessage(0); break;
                 case 0x0113 /* WM_TIMER */ when arg == ShowTimer:
                     KillTimer(_window, ShowTimer);
                     if (_apps != null) Show();
                     break;
                 case 0x0113 when arg == FadeTimer: Fade(); break;
                 case 0x0113 when arg == PreloadTimer:
+                    KillTimer(_window, PreloadTimer);
                     if (_apps == null) foreach (var a in Apps()) IconOf(a);
                     break;
             }
@@ -254,17 +276,34 @@ sealed class AltTab
     (Bitmap? Icon, string Name) IconOf(SwitchApp app)
     {
         if (_icons.TryGetValue(app.Id, out var known)) return known;
+        if (_icons.Count >= 64)
+        {
+            var keep = _apps != null ? _apps.Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase) : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var key in _icons.Keys.Where(k => !keep.Contains(k)).ToList())
+            {
+                _icons[key].Icon?.Dispose();
+                _icons.Remove(key);
+            }
+        }
         int size = (int)(Icon * Math.Max(_scale, PrimaryScale()));
         string name = AppWindows.AppName(app.Window);
         Bitmap? bmp = null;
         // The app as Start knows it: Store apps, and apps with an id of their own (Chrome, Telegram).
         if (AppIds.Of(app.Window) is { } id && Item(@"shell:AppsFolder\" + id) is { } item)
         {
-            bmp = Image(item, size);
-            if (bmp != null && Name(item) is { Length: > 0 } n) name = n;
+            try
+            {
+                bmp = Image(item, size);
+                if (bmp != null && Name(item) is { Length: > 0 } n) name = n;
+            }
+            finally { Marshal.ReleaseComObject(item); }
         }
         // Its program's icon.
-        if (bmp == null && ExePath(app.Window) is { } exe && Item(exe) is { } file) bmp = Image(file, size);
+        if (bmp == null && ExePath(app.Window) is { } exe && Item(exe) is { } file)
+        {
+            try { bmp = Image(file, size); }
+            finally { Marshal.ReleaseComObject(file); }
+        }
         // The window's own, small as it may be.
         bmp ??= WindowIcon(app.Window);
         return _icons[app.Id] = (bmp, name);
@@ -327,15 +366,7 @@ sealed class AltTab
     static string? ExePath(IntPtr hwnd)
     {
         GetWindowThreadProcessId(hwnd, out uint pid);
-        IntPtr p = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
-        if (p == IntPtr.Zero) return null;
-        try
-        {
-            var sb = new System.Text.StringBuilder(1024);
-            int n = sb.Capacity;
-            return QueryFullProcessImageName(p, 0, sb, ref n) ? sb.ToString() : null;
-        }
-        finally { CloseHandle(p); }
+        return QueryProcessInfo(pid).Path;
     }
 
     static Bitmap? WindowIcon(IntPtr hwnd)
@@ -388,20 +419,23 @@ sealed class AltTab
             IntPtr screen = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(screen);
             var bi = new BITMAPINFOHEADER { Size = Marshal.SizeOf<BITMAPINFOHEADER>(), Width = w, Height = -h, Planes = 1, BitCount = 32 };
             IntPtr dib = CreateDIBSection(mem, ref bi, 0, out IntPtr bits, IntPtr.Zero, 0);
-            using (var bmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, bits))
-            using (var g = Graphics.FromImage(bmp))
+            if (dib != IntPtr.Zero && bits != IntPtr.Zero)
             {
-                g.Clear(Color.Transparent);
-                paint(g);
+                using (var bmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, bits))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.Transparent);
+                    paint(g);
+                }
+                IntPtr old = SelectObject(mem, dib);
+                var at = new POINT { X = x, Y = y };
+                var size = new SIZE { Cx = w, Cy = h };
+                var from = new POINT();
+                var blend = new BLENDFUNCTION { SourceConstantAlpha = (byte)Math.Clamp(opacity * 255, 0, 255), AlphaFormat = 1 /* AC_SRC_ALPHA */ };
+                UpdateLayeredWindow(Handle, screen, ref at, ref size, mem, ref from, 0, ref blend, 2 /* ULW_ALPHA */);
+                SelectObject(mem, old);
+                DeleteObject(dib);
             }
-            IntPtr old = SelectObject(mem, dib);
-            var at = new POINT { X = x, Y = y };
-            var size = new SIZE { Cx = w, Cy = h };
-            var from = new POINT();
-            var blend = new BLENDFUNCTION { SourceConstantAlpha = (byte)Math.Clamp(opacity * 255, 0, 255), AlphaFormat = 1 /* AC_SRC_ALPHA */ };
-            UpdateLayeredWindow(Handle, screen, ref at, ref size, mem, ref from, 0, ref blend, 2 /* ULW_ALPHA */);
-            SelectObject(mem, old);
-            DeleteObject(dib);
             DeleteDC(mem);
             ReleaseDC(IntPtr.Zero, screen);
             if (Shown) return;
@@ -425,7 +459,7 @@ sealed class AltTab
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg is >= Begin and <= Cancel or 0x0113) { _owner.OnMessage(m.Msg, (int)m.WParam); return; }
+            if (m.Msg is >= Begin and <= Quit or 0x0113) { _owner.OnMessage(m.Msg, (int)m.WParam); return; }
             base.WndProc(ref m);
         }
     }
@@ -451,6 +485,8 @@ sealed class AltTab
 
     delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
     [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint thread, uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll")] static extern void PostQuitMessage(int code);
     [DllImport("user32.dll")] static extern UIntPtr SetTimer(IntPtr hwnd, nuint id, uint ms, IntPtr proc);
     [DllImport("user32.dll")] static extern bool KillTimer(IntPtr hwnd, nuint id);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
@@ -461,7 +497,4 @@ sealed class AltTab
     static extern int SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItem item);
     [DllImport("gdi32.dll")] static extern int GetObject(IntPtr obj, int size, ref BITMAP bitmap);
     [DllImport("gdi32.dll")] static extern int GetDIBits(IntPtr dc, IntPtr bitmap, uint start, uint lines, [Out] byte[] bits, ref BITMAPINFOHEADER info, uint usage);
-    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, uint flags, System.Text.StringBuilder name, ref int size);
 }

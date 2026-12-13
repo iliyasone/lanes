@@ -8,7 +8,7 @@ namespace Lanes;
 // Each finger is its own link collection holding a tip switch, contact ID and X/Y. The Magic
 // Trackpad driver fills only the first ContactCount of them; the rest hold leftover memory,
 // sometimes with the tip switch set, so only those slots are read (as in TrackpadClicks).
-sealed class Touchpad
+sealed class Touchpad : IDisposable
 {
     sealed class Pad
     {
@@ -22,6 +22,8 @@ sealed class Touchpad
     readonly Dictionary<IntPtr, Pad?> _pads = new();
     readonly ushort[] _usages = new ushort[32];
     readonly List<Finger> _fingers = new(8);
+    IntPtr _inputBuf;
+    uint _inputBufSize;
     bool _loggedParseError;
 
     public Touchpad(Action<IntPtr, TouchFrame> onFrame) => _onFrame = onFrame;
@@ -51,23 +53,34 @@ sealed class Touchpad
         uint size = 0;
         GetRawInputData(handle, RID_INPUT, IntPtr.Zero, ref size, headerSize);
         if (size == 0) return;
-        IntPtr buf = Marshal.AllocHGlobal((int)size);
-        try
+        if (size > _inputBufSize)
         {
-            if (GetRawInputData(handle, RID_INPUT, buf, ref size, headerSize) != size) return;
-            var header = Marshal.PtrToStructure<RAWINPUTHEADER>(buf);
-            if (header.Type != RIM_TYPEHID) return;
-            var pad = GetPad(header.Device);
-            if (pad == null) return;
-            uint reportSize = (uint)Marshal.ReadInt32(buf, (int)headerSize);
-            uint count = (uint)Marshal.ReadInt32(buf, (int)headerSize + 4);
-            IntPtr report = buf + (int)headerSize + 8;
-            long now = ArrivedAt();
-            for (uint i = 0; i < count; i++, report += (int)reportSize)
-                if (Parse(pad, report, reportSize, out var frame))
-                    _onFrame(header.Device, frame with { Time = now });
+            if (_inputBuf != IntPtr.Zero) Marshal.FreeHGlobal(_inputBuf);
+            _inputBuf = Marshal.AllocHGlobal((int)size);
+            _inputBufSize = size;
         }
-        finally { Marshal.FreeHGlobal(buf); }
+        IntPtr buf = _inputBuf;
+        if (GetRawInputData(handle, RID_INPUT, buf, ref size, headerSize) != size) return;
+        RAWINPUTHEADER header;
+        unsafe { header = *(RAWINPUTHEADER*)buf; }
+        if (header.Type != RIM_TYPEHID) return;
+        var pad = GetPad(header.Device);
+        if (pad == null) return;
+        uint reportSize = (uint)Marshal.ReadInt32(buf, (int)headerSize);
+        uint count = (uint)Marshal.ReadInt32(buf, (int)headerSize + 4);
+        IntPtr report = buf + (int)headerSize + 8;
+        long now = ArrivedAt();
+        for (uint i = 0; i < count; i++, report += (int)reportSize)
+            if (Parse(pad, report, reportSize, out var frame))
+                _onFrame(header.Device, frame with { Time = now });
+    }
+
+    public void Dispose()
+    {
+        if (_inputBuf != IntPtr.Zero) { Marshal.FreeHGlobal(_inputBuf); _inputBuf = IntPtr.Zero; _inputBufSize = 0; }
+        foreach (var pad in _pads.Values)
+            if (pad != null && pad.Preparsed != IntPtr.Zero) { Marshal.FreeHGlobal(pad.Preparsed); pad.Preparsed = IntPtr.Zero; }
+        _pads.Clear();
     }
 
     // When Windows got the report, not when Lanes got to it: reports wait while Lanes is busy

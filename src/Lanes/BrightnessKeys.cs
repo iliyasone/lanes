@@ -117,6 +117,7 @@ static class BrightnessKeys
             var device = list[i].Device;
             if (!Apple.TryGetValue(device, out bool apple))
             {
+                if (Apple.Count >= 64) Apple.Clear();
                 uint length = 0;
                 GetRawInputDeviceInfo(device, 0x20000007 /* RIDI_DEVICENAME */, null, ref length);
                 var name = new StringBuilder((int)length + 1);

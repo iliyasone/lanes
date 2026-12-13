@@ -210,10 +210,12 @@ sealed partial class Engine
             _overlay.Hide();
         }
         foreach (var (_, thumb) in s.PreviousWindows.Concat(s.NextWindows).Concat(s.FromWindows)) thumb.Dispose();
+        FlushDeferredGpu();
         if (keepOverlay) return;
         DropTaskbar();
         if (_lanesChanged) Settings.SaveLanes(_lanes);
         _lanesChanged = false;
+        EvictDistantGpu();
         Log.Write($"switch drawn: {_gfx.FrameStats()}{(s.Switched ? $"; Windows switched {(Now - s.SwitchedAt) * 1000:0} ms before the picture went" : "")}");
     }
 
@@ -239,18 +241,20 @@ sealed partial class Engine
         // in its place. A full-screen window lies over the taskbar, as on the screen: the taskbar
         // comes out from under it, at full strength, where it moves off, and goes under one that
         // comes in.
-        var covers = new List<(float, float)>();
-        if (FullScreen(s.From)) covers.Add((o, o + page));
+        Span<(float From, float To)> covers = stackalloc (float, float)[2];
+        int coverCount = 0;
+        if (FullScreen(s.From)) covers[coverCount++] = (o, o + page);
         Guid? otherDesktop = o < 0 ? s.Next : o > 0 ? s.Previous : null;
-        if (other != null && FullScreen(otherDesktop)) covers.Add((otherAt, otherAt + page));
+        if (other != null && FullScreen(otherDesktop)) covers[coverCount++] = (otherAt, otherAt + page);
         // The shadow comes as the desktops move, not at once at the first touch, and goes as they
         // come to rest, so there is none on the desktop the swipe lands on.
-        PlaceTaskbar(horizontal, covers, Math.Clamp(Math.Min(Math.Abs(o), page - Math.Abs(o)) / (0.1f * page), 0, 1));
+        PlaceTaskbar(horizontal, covers[..coverCount], Math.Clamp(Math.Min(Math.Abs(o), page - Math.Abs(o)) / (0.1f * page), 0, 1));
         g.End();
         // Lanes' pill stays put over both desktops, in its own window above the live pictures;
-        // it comes up from below as it shows.
+        // it comes up from below as it shows (drawn straight into MapWindow's persistent DIB
+        // with zero GPU pipeline stall).
         float hud = HudAlpha(s);
-        ShowPill(p => DrawPill(s, p, hud), (1 - (float)Ease(hud)) * PillRise * _overlay.Scale);
+        ShowPill((span, p) => DrawPill(span, s, p, hud), (1 - (float)Ease(hud)) * PillRise * _overlay.Scale);
 
         void Draw(ID2D1Bitmap1 bmp, float at)
         {
@@ -302,12 +306,20 @@ sealed partial class Engine
     // either way, so it keeps its size and place. Windows' volume or brightness pop-up shows in
     // the same place: the pill glides aside while it shows and back once it has gone. Should
     // Windows' pill come up anyway (Lanes could not find its window), Lanes' one goes above it.
-    sealed record Pill(float X, float Y, float W, float H);
+    readonly record struct Pill(float X, float Y, float W, float H);
 
     const float Cell = 14, CellH = 9, CellGap = 3, PillPad = 12;
 
     // Columns in the pill: the longest lane can lie fully to either side of the middle one.
-    int PillColumns => 2 * Math.Max(1, _lanes.Lanes.Max(l => l.Desktops.Count)) - 1;
+    int PillColumns
+    {
+        get
+        {
+            int max = 1;
+            foreach (var l in _lanes.Lanes) if (l.Desktops.Count > max) max = l.Desktops.Count;
+            return 2 * max - 1;
+        }
+    }
 
     Pill PillFor()
     {
@@ -335,52 +347,50 @@ sealed partial class Engine
     }
 
     // The pill during a swipe: `k` (0..1) is how far it has gone toward the desktop it would land on.
-    void DrawPill(SwitchState sw, Pill p, float alpha)
+    void DrawPill(Span<uint> span, SwitchState sw, Pill p, float alpha)
     {
         float f = (float)Math.Clamp(sw.Offset / sw.Track.Page, -1, 1);
-        DrawPill(p, sw.From, f < 0 ? sw.Next : f > 0 ? sw.Previous : null, Math.Abs(f), -f, alpha);
+        DrawPill(span, p, sw.From, f < 0 ? sw.Next : f > 0 ? sw.Previous : null, Math.Abs(f), -f, alpha);
     }
 
     // `stretch` moves your lane a little when there is no desktop to go to (the picture's give
-    // at a lane's end).
-    void DrawPill(Pill p, Guid from, Guid? toward, float k, float stretch, float alpha)
+    // at a lane's end). Draws directly in pill-local coordinates into `span` (zero GPU readback).
+    void DrawPill(Span<uint> span, Pill p, Guid from, Guid? toward, float k, float stretch, float alpha)
     {
-        var g = _gfx;
+        int pw = (int)p.W, ph = (int)p.H;
         float s = _overlay.Scale, cell = Cell * s, cellH = CellH * s;
         // In Windows' light or dark mode, as its own pop-ups are: on dark, light cells and your
         // lane lighter; on light, dark cells and your lane darker.
         var (edgeInk, fill, cellInk, laneInk, here) = _light
             ? (0x1A000000u, 0xF5F9F9F9u, 0x1F000000u, 0x2E000000u, 0xFF005FB8u)
             : (0x332C2C2Cu, 0xF52C2C2Cu, 0x24FFFFFFu, 0x3EFFFFFFu, 0xFF4CC2FFu);
-        g.RoundRect(p.X, p.Y, p.W, p.H, 8 * s, A(edgeInk, alpha));
-        g.RoundRect(p.X + 1, p.Y + 1, p.W - 2, p.H - 2, 7 * s, A(fill, alpha));
+        PixelDraw.FillRoundRect(span, pw, ph, 0, 0, p.W, p.H, 8 * s, A(edgeInk, alpha));
+        PixelDraw.FillRoundRect(span, pw, ph, 1, 1, p.W - 2, p.H - 2, 7 * s, A(fill, alpha));
         if (_lanes.Locate(from) is not var (fromLane, fromIndex)) return;
         var (toLane, toIndex) = toward is Guid t && _lanes.Locate(t) is var (tl, ti) ? (tl, ti) : (fromLane, fromIndex);
         float middle = (PillColumns - 1) / 2f;
         // Your lane's shift, in columns: toward the next desktop along it, or the give at its end.
         float slide = toward == null ? -stretch : toLane == fromLane ? -(toIndex - fromIndex) * k : 0;
-        // The light row's top, between your lane's row and the next one's.
-        float lightY = CellAt(p, fromLane, 0).Y + (CellAt(p, toLane, 0).Y - CellAt(p, fromLane, 0).Y) * k;
+        // The light row's top, in pill-local coordinates.
+        float lightY = (PillPad + (fromLane + (toLane - fromLane) * k) * (CellH + CellGap)) * s;
         for (int l = 0; l < _lanes.Lanes.Count; l++)
         {
             var desks = _lanes.Lanes[l].Desktops;
             int anchor = l == fromLane ? fromIndex : Math.Max(0, desks.IndexOf(_lanes.CurrentOf(l) ?? Guid.Empty));
             for (int i = 0; i < desks.Count; i++)
             {
-                var (x, y) = CellAt(p, l, middle + i - anchor + (l == fromLane ? slide : 0));
-                g.RoundRect(x, y, cell, cellH, 2.5f * s, A(cellInk, alpha));
+                float x = (PillPad + (middle + i - anchor + (l == fromLane ? slide : 0)) * (Cell + CellGap)) * s;
+                float y = (PillPad + l * (CellH + CellGap)) * s;
+                PixelDraw.FillRoundRect(span, pw, ph, x, y, cell, cellH, 2.5f * s, A(cellInk, alpha));
                 // Your lane's cells: more of the same ink over them (on dark, white at 0x3E over
                 // the cell's 0x24 makes 0x59).
                 float top = Math.Max(y, lightY), bottom = Math.Min(y + cellH, lightY + cellH);
                 if (bottom - top < 0.05f) continue;
-                g.Clip(x, top, cell, bottom - top);
-                g.RoundRect(x, y, cell, cellH, 2.5f * s, A(laneInk, alpha));
-                g.Unclip();
+                PixelDraw.FillRoundRect(span, pw, ph, x, y, cell, cellH, 2.5f * s, A(laneInk, alpha), top, bottom);
             }
         }
-        var a = CellAt(p, fromLane, middle);
-        var b = CellAt(p, toLane, middle);
-        g.RoundRect(a.X, a.Y + (b.Y - a.Y) * k, cell, cellH, 2.5f * s, A(here, alpha));
+        float hx = (PillPad + middle * (Cell + CellGap)) * s;
+        PixelDraw.FillRoundRect(span, pw, ph, hx, lightY, cell, cellH, 2.5f * s, A(here, alpha));
     }
 
     // Whether Windows is in light mode for its own parts (Settings > Personalization > Colors),
@@ -401,28 +411,26 @@ sealed partial class Engine
     const float PillRise = 16;
     double _pillSince;
     float _pillGone;
-    Action<Pill>? _pillDraw;
+    delegate void PillPainter(Span<uint> span, Pill p);
 
     // The pill in its small window of its own, above the overlay and the live window pictures
     // DWM draws over everything Lanes draws there; `down` below its place.
-    void ShowPill(Action<Pill> draw, float down = 0)
+    void ShowPill(PillPainter draw, float down = 0)
     {
         var p = PillFor();
-        using var pixels = _gfx.Offscreen((int)p.X, (int)p.Y, (int)p.W, (int)p.H, () => draw(p));
-        _map.Show(pixels, _overlay.Area.Left + (int)p.X, _overlay.Area.Top + (int)(p.Y + down));
+        _map.Show((int)p.W, (int)p.H, _overlay.Area.Left + (int)p.X, _overlay.Area.Top + (int)(p.Y + down), span => draw(span, p));
         _pillGone = 0;
     }
 
-    void LingerPill(Action<Pill> draw, double since)
+    void LingerPill(PillPainter draw, double since)
     {
         ShowPill(draw);
         // Shown before the overlay goes, so no frame has neither.
         DwmFlush();
-        _pillDraw = draw;
         _pillSince = since;
     }
 
-    void LingerPill(SwitchState s) => LingerPill(p => DrawPill(s, p, HudAlpha(s)), s.Switched ? s.SwitchedAt : Now);
+    void LingerPill(SwitchState s) => LingerPill((span, p) => DrawPill(span, s, p, HudAlpha(s)), s.Switched ? s.SwitchedAt : Now);
 
     // Once its time is up the pill goes down out of sight as it fades; the overview opening
     // takes it down the same way with the fingers (the overview has the lanes itself), and

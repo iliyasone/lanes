@@ -29,9 +29,9 @@ sealed class Tray : IDisposable
         _flyout = new Flyout(this);
         _icon.Text = "Lanes";
         _icon.MouseUp += (_, e) => { if (e.Button is MouseButtons.Left or MouseButtons.Right) _flyout.ShowNearCursor(); };
-        _updater.Found += () => _icon.Icon = MakeIcon();
+        _updater.Found += () => SetIcon(MakeIcon());
         engine.Status += text => _icon.ShowBalloonTip(5000, "Lanes", text, ToolTipIcon.Warning);
-        _icon.Icon = MakeIcon();
+        SetIcon(MakeIcon());
         _icon.Visible = true;
         _watchdog.Tick += (_, _) => Watch();
         _watchdog.Start();
@@ -73,7 +73,7 @@ sealed class Tray : IDisposable
             _settings.Gestures = value;
             _settings.Save();
             if (value) WindowsGestures.TakeOver(); else WindowsGestures.GiveBack();
-            _icon.Icon = MakeIcon();
+            SetIcon(MakeIcon());
         }
     }
 
@@ -89,6 +89,16 @@ sealed class Tray : IDisposable
     public void InstallUpdate() => _updater.Install();
     public void Restart() => Program.Restart();
     public void Quit() => Application.Exit();
+
+    Icon? _currentIcon;
+
+    void SetIcon(Icon next)
+    {
+        var prev = _currentIcon;
+        _currentIcon = next;
+        _icon.Icon = next;
+        prev?.Dispose();
+    }
 
     Icon MakeIcon()
     {
@@ -110,8 +120,16 @@ sealed class Tray : IDisposable
                 g.FillEllipse(accent, size - 6 * s, 0, 6 * s, 6 * s);
             }
         }
-        return Icon.FromHandle(bmp.GetHicon());
+        IntPtr hIcon = bmp.GetHicon();
+        try
+        {
+            using var tmp = Icon.FromHandle(hIcon);
+            return (Icon)tmp.Clone();
+        }
+        finally { DestroyIcon(hIcon); }
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
 
     static void Bar(Graphics g, Brush b, float x, float y, float w, float h)
     {
@@ -136,6 +154,7 @@ sealed class Tray : IDisposable
         _watchdog.Dispose();
         _icon.Visible = false;
         _icon.Dispose();
+        _currentIcon?.Dispose();
         _flyout.Dispose();
     }
 
@@ -205,7 +224,12 @@ sealed class Tray : IDisposable
             {
                 case "Gestures":
                     using (var r = Rounded(x + 1.5f * k, y + 3 * k, 13 * k, 10 * k, 2 * k)) g.DrawPath(pen, r);
-                    foreach (var cx in new[] { 5.5f, 8f, 10.5f }) g.FillEllipse(new SolidBrush(pen.Color), x + (cx - 0.9f) * k, y + (cx == 8f ? 5.9f : 6.6f) * k, 1.8f * k, 1.8f * k);
+                    using (var dot = new SolidBrush(pen.Color))
+                    {
+                        g.FillEllipse(dot, x + (5.5f - 0.9f) * k, y + 6.6f * k, 1.8f * k, 1.8f * k);
+                        g.FillEllipse(dot, x + (8f - 0.9f) * k, y + 5.9f * k, 1.8f * k, 1.8f * k);
+                        g.FillEllipse(dot, x + (10.5f - 0.9f) * k, y + 6.6f * k, 1.8f * k, 1.8f * k);
+                    }
                     break;
                 case "Content":
                     g.DrawLine(pen, P(8, 2), P(8, 14)); g.DrawLines(pen, new[] { P(4.5f, 5.5f), P(8, 2), P(11.5f, 5.5f) }); g.DrawLines(pen, new[] { P(4.5f, 10.5f), P(8, 14), P(11.5f, 10.5f) });
@@ -298,10 +322,11 @@ sealed class Tray : IDisposable
             // Header: the app's mark and name.
             float hy = 4 * s;
             using (var b = new SolidBrush(Color.White))
+            using (var dim = new SolidBrush(Color.FromArgb(140, 255, 255, 255)))
             {
-                Bar(g, new SolidBrush(Color.FromArgb(140, 255, 255, 255)), 16 * s, hy + 15 * s, 18 * s, 3.5f * s);
+                Bar(g, dim, 16 * s, hy + 15 * s, 18 * s, 3.5f * s);
                 Bar(g, b, 16 * s, hy + 21.5f * s, 18 * s, 3.5f * s);
-                Bar(g, new SolidBrush(Color.FromArgb(140, 255, 255, 255)), 16 * s, hy + 28 * s, 18 * s, 3.5f * s);
+                Bar(g, dim, 16 * s, hy + 28 * s, 18 * s, 3.5f * s);
             }
             g.DrawString("Lanes", bold, white, 44 * s, hy + Header / 2 - bold.Height / 2f);
             g.FillRectangle(line, 6 * s, 4 * s + Header + 4 * s, Width - 12 * s, 1);
@@ -327,8 +352,9 @@ sealed class Tray : IDisposable
                     {
                         using var p = Rounded(tx + 0.5f, tyy + 0.5f, tw - 1, th - 1, th / 2);
                         using var pen = new Pen(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF), 1);
+                        using var knob = new SolidBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF));
                         g.DrawPath(pen, p);
-                        g.FillEllipse(new SolidBrush(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF)), tx + 5 * s, tyy + 5 * s, 10 * s, 10 * s);
+                        g.FillEllipse(knob, tx + 5 * s, tyy + 5 * s, 10 * s, 10 * s);
                     }
                 }
                 else if (item.Hint != null)

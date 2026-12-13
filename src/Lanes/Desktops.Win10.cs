@@ -83,23 +83,33 @@ static partial class Desktops
         {
             int hr = s.Manager.GetDesktops(out var array);
             if (!Ok(hr)) Marshal.ThrowExceptionForHR(hr);
-            array.GetCount(out int n);
-            var list = new List<IVirtualDesktop>(n);
-            var iid = typeof(IVirtualDesktop).GUID;
-            for (int i = 0; i < n; i++)
+            try
             {
-                array.GetAt(i, ref iid, out var d);
-                list.Add((IVirtualDesktop)d);
+                array.GetCount(out int n);
+                var list = new List<IVirtualDesktop>(n);
+                var iid = typeof(IVirtualDesktop).GUID;
+                for (int i = 0; i < n; i++)
+                {
+                    array.GetAt(i, ref iid, out var d);
+                    list.Add((IVirtualDesktop)d);
+                }
+                return list;
             }
-            return list;
+            finally { Marshal.ReleaseComObject(array); }
+        }
+
+        static void ReleaseAll(List<IVirtualDesktop> list)
+        {
+            foreach (var d in list) Marshal.ReleaseComObject(d);
         }
 
         static Guid IdOf(IVirtualDesktop d) => Ok(d.GetId(out var id)) ? id : Guid.Empty;
 
-        static IVirtualDesktop? At(Shell s, int number)
+        static T WithDesktop<T>(Shell s, int number, Func<IVirtualDesktop, T> f, T fallback)
         {
             var list = DesktopList(s);
-            return number >= 0 && number < list.Count ? list[number] : null;
+            try { return number >= 0 && number < list.Count ? f(list[number]) : fallback; }
+            finally { ReleaseAll(list); }
         }
 
         static int WithView(Shell s, IntPtr hwnd, Func<IntPtr, int> f)
@@ -109,14 +119,24 @@ static partial class Desktops
             finally { Marshal.Release(view); }
         }
 
-        public static List<Guid> Ids() => Call(s => DesktopList(s).Select(IdOf).ToList(), new List<Guid>());
+        public static List<Guid> Ids() => Call(s =>
+        {
+            var list = DesktopList(s);
+            try { return list.Select(IdOf).ToList(); }
+            finally { ReleaseAll(list); }
+        }, new List<Guid>());
 
         public static int Count() => Call(s => Ok(s.Manager.GetCount(out int n)) ? n : -1, -1);
 
         public static int Current() => Call(s =>
         {
             if (!Ok(s.Manager.GetCurrentDesktop(out var current))) return -1;
-            return DesktopList(s).Select(IdOf).ToList().IndexOf(IdOf(current));
+            Guid curId;
+            try { curId = IdOf(current); }
+            finally { Marshal.ReleaseComObject(current); }
+            var list = DesktopList(s);
+            try { return list.Select(IdOf).ToList().IndexOf(curId); }
+            finally { ReleaseAll(list); }
         }, -1);
 
         public static Guid WindowDesktop(IntPtr hwnd) => Call(s => Ok(s.Public.GetWindowDesktopId(hwnd, out var id)) ? id : Guid.Empty, Guid.Empty);
@@ -124,9 +144,10 @@ static partial class Desktops
         public static int OnCurrent(IntPtr hwnd) => Call(s => Ok(s.Public.IsWindowOnCurrentVirtualDesktop(hwnd, out int on)) ? (on != 0 ? 1 : 0) : -1, -1);
 
         public static int MoveWindow(IntPtr hwnd, int number) => Call(s =>
-            At(s, number) is { } d ? WithView(s, hwnd, v => Ok(s.Manager.MoveViewToDesktop(v, d)) ? 1 : -1) : -1, -1);
+            WithDesktop(s, number, d => WithView(s, hwnd, v => Ok(s.Manager.MoveViewToDesktop(v, d)) ? 1 : -1), -1), -1);
 
-        public static int GoTo(int number) => Call(s => At(s, number) is { } d && Ok(s.Manager.SwitchDesktop(d)) ? 1 : -1, -1);
+        public static int GoTo(int number) => Call(s =>
+            WithDesktop(s, number, d => Ok(s.Manager.SwitchDesktop(d)) ? 1 : -1, -1), -1);
 
         public static int Pin(IntPtr hwnd)
         {
@@ -137,10 +158,23 @@ static partial class Desktops
 
         public static int IsPinned(IntPtr hwnd) => Call(s => WithView(s, hwnd, v => Ok(s.Pinned.IsViewPinned(v, out int on)) ? (on != 0 ? 1 : 0) : -1), -1);
 
-        public static int Create() => Call(s => Ok(s.Manager.CreateDesktop(out _)) ? 1 : -1, -1);
+        public static int Create() => Call(s =>
+        {
+            if (!Ok(s.Manager.CreateDesktop(out var d))) return -1;
+            if (d != null) Marshal.ReleaseComObject(d);
+            return 1;
+        }, -1);
 
         public static int Remove(int number, int fallback) => Call(s =>
-            At(s, number) is { } d && At(s, fallback) is { } f && Ok(s.Manager.RemoveDesktop(d, f)) ? 1 : -1, -1);
+        {
+            var list = DesktopList(s);
+            try
+            {
+                return number >= 0 && number < list.Count && fallback >= 0 && fallback < list.Count
+                    && Ok(s.Manager.RemoveDesktop(list[number], list[fallback])) ? 1 : -1;
+            }
+            finally { ReleaseAll(list); }
+        }, -1);
 
         // Windows 10 keeps a desktop's name only in the registry.
         public static string Name(Guid id) =>
@@ -148,10 +182,13 @@ static partial class Desktops
 
         public static void Rename(int number, string name) => Call(s =>
         {
-            if (s.Manager2 == null || At(s, number) is not { } d) return -1;
-            Marshal.ThrowExceptionForHR(WindowsCreateString(name, name.Length, out var h));
-            try { return Ok(s.Manager2.SetName(d, h)) ? 1 : -1; }
-            finally { WindowsDeleteString(h); }
+            if (s.Manager2 == null) return -1;
+            return WithDesktop(s, number, d =>
+            {
+                Marshal.ThrowExceptionForHR(WindowsCreateString(name, name.Length, out var h));
+                try { return Ok(s.Manager2.SetName(d, h)) ? 1 : -1; }
+                finally { WindowsDeleteString(h); }
+            }, -1);
         }, -1);
 
         // Called on the thread that keeps listening (Lanes' engine thread).

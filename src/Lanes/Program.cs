@@ -30,8 +30,10 @@ static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Log.Write($"Lanes {Version} starting{(demo ? " (demo)" : "")} on Windows build {Environment.OSVersion.Version.Build}");
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write($"crash: {e.ExceptionObject}");
+        Application.ThreadException += (_, e) => Log.Write($"ui: {e.Exception}");
 
         var settings = Settings.Load();
         var engine = new Engine(settings, demo);

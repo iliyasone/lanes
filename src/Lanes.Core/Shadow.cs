@@ -141,15 +141,19 @@ public sealed class ShadowLook
     // (a window too small for sides) has no width or height.
     public PixelRect[] Pieces(PixelRect frame)
     {
+        var dest = new PixelRect[4];
+        WritePieces(frame, dest);
+        return dest;
+    }
+
+    public void WritePieces(PixelRect frame, Span<PixelRect> dest)
+    {
         int l = frame.X - Side, r = frame.Right + Side, c = Radius;
         int sideTop = frame.Y + c, sideBottom = Math.Max(sideTop, frame.Bottom - c);
-        return new[]
-        {
-            new PixelRect(l, frame.Y - Top, r - l, Math.Min(Top + c, frame.H + Top)),
-            new PixelRect(l, Math.Max(frame.Y, frame.Bottom - c), r - l, Bottom + Math.Min(c, frame.H)),
-            new PixelRect(l, sideTop, Side + c, sideBottom - sideTop),
-            new PixelRect(frame.Right - c, sideTop, Side + c, sideBottom - sideTop),
-        };
+        dest[0] = new PixelRect(l, frame.Y - Top, r - l, Math.Min(Top + c, frame.H + Top));
+        dest[1] = new PixelRect(l, Math.Max(frame.Y, frame.Bottom - c), r - l, Bottom + Math.Min(c, frame.H));
+        dest[2] = new PixelRect(l, sideTop, Side + c, sideBottom - sideTop);
+        dest[3] = new PixelRect(frame.Right - c, sideTop, Side + c, sideBottom - sideTop);
     }
 
     // Fills `pixels` (premultiplied BGRA, `stride` pixels a row) with the shadow of a window
