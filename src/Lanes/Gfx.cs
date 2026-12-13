@@ -1,4 +1,6 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
+using SharpGen.Runtime;
 using Vortice.Direct2D1;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -14,49 +16,108 @@ namespace Lanes;
 // vertical blank, with at most one frame queued so the picture is never behind the fingers.
 sealed class Gfx : IDisposable
 {
+    const int D2DERR_RECREATE_TARGET = unchecked((int)0x8899000C);
+    const int DXGI_ERROR_DEVICE_REMOVED = unchecked((int)0x887A0005);
+    const int DXGI_ERROR_DEVICE_HUNG = unchecked((int)0x887A0006);
+    const int DXGI_ERROR_DEVICE_RESET = unchecked((int)0x887A0007);
+    const int DXGI_ERROR_DRIVER_INTERNAL_ERROR = unchecked((int)0x887A0020);
+
     public readonly ID3D11Device Device;
     readonly ID3D11DeviceContext _context;
+    readonly IDXGIDevice3? _dxgi3;
     readonly IDXGIFactory2 _factory;
     readonly ID2D1Factory1 _d2dFactory;
     readonly ID2D1Device _d2dDevice;
     public readonly ID2D1DeviceContext Dc;
     public readonly IDWriteFactory Write;
+    readonly ID2D1SolidColorBrush _brush;
     IDXGISwapChain1? _swap;
     IntPtr _waitable;
     ID2D1Bitmap1? _target;
     public int Width { get; private set; }
     public int Height { get; private set; }
     public readonly bool Software;
+    bool _dirty, _disposed;
     readonly Dictionary<(float, FontWeight, bool, string?), IDWriteTextFormat> _formats = new();
-    readonly Dictionary<uint, ID2D1SolidColorBrush> _brushes = new();
+    readonly Dictionary<(string, IDWriteTextFormat), float> _widths = new();
 
     public Gfx()
     {
         Vortice.Direct3D.FeatureLevel[] levels = { Vortice.Direct3D.FeatureLevel.Level_11_1, Vortice.Direct3D.FeatureLevel.Level_11_0, Vortice.Direct3D.FeatureLevel.Level_10_1, Vortice.Direct3D.FeatureLevel.Level_10_0 };
-        if (D3D11.D3D11CreateDevice((IDXGIAdapter?)null, DriverType.Hardware, DeviceCreationFlags.BgraSupport, levels, out var device).Failure || device == null)
+        ID3D11Device? device = TryCreateHardwareDevice(levels);
+        if (device == null)
         {
-            D3D11.D3D11CreateDevice((IDXGIAdapter?)null, DriverType.Warp, DeviceCreationFlags.BgraSupport, levels, out device).CheckError();
-            Software = true;
+            if (D3D11.D3D11CreateDevice((IDXGIAdapter?)null, DriverType.Hardware, DeviceCreationFlags.BgraSupport, levels, out device).Failure || device == null)
+            {
+                D3D11.D3D11CreateDevice((IDXGIAdapter?)null, DriverType.Warp, DeviceCreationFlags.BgraSupport, levels, out device).CheckError();
+                Software = true;
+            }
         }
         Device = device!;
         _context = Device.ImmediateContext;
         using var dxgiDevice = Device.QueryInterface<IDXGIDevice1>();
         dxgiDevice.MaximumFrameLatency = 1;
+        _dxgi3 = Device.QueryInterfaceOrNull<IDXGIDevice3>();
         using var adapter = dxgiDevice.GetAdapter();
+        var desc = adapter.Description;
+        if (!Software && desc.Description.Contains("Basic Render Driver", StringComparison.OrdinalIgnoreCase)) Software = true;
         _factory = adapter.GetParent<IDXGIFactory2>();
         _d2dFactory = D2D1.D2D1CreateFactory<ID2D1Factory1>();
         _d2dDevice = _d2dFactory.CreateDevice(dxgiDevice);
         Dc = _d2dDevice.CreateDeviceContext(DeviceContextOptions.None);
         Dc.TextAntialiasMode = Vortice.Direct2D1.TextAntialiasMode.Grayscale;
         Write = DWrite.DWriteCreateFactory<IDWriteFactory>();
-        Log.Write($"graphics: {adapter.Description.Description}{(Software ? " (software)" : "")}");
+        _brush = Dc.CreateSolidColorBrush(new Color4(1, 1, 1, 1));
+        Log.Write($"graphics: {desc.Description}{(Software ? " (software)" : "")}");
     }
+
+    // Picks a real hardware GPU (preferring one with an active monitor output and skipping
+    // Microsoft Basic Render Driver / virtual software adapters so Direct2D stays on the GPU).
+    static ID3D11Device? TryCreateHardwareDevice(Vortice.Direct3D.FeatureLevel[] levels)
+    {
+        try
+        {
+            using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
+            var candidates = new List<(IDXGIAdapter1 Adapter, bool HasOutput, ulong Vram)>();
+            for (uint i = 0; factory.EnumAdapters1(i, out var adapter).Success; i++)
+            {
+                var d = adapter.Description1;
+                bool sw = (d.Flags & AdapterFlags.Software) != 0
+                    || d.VendorId == 0x1414
+                    || d.Description.Contains("Basic Render Driver", StringComparison.OrdinalIgnoreCase);
+                if (sw) { adapter.Dispose(); continue; }
+                bool hasOutput = false;
+                if (adapter.EnumOutputs(0, out var output).Success) { hasOutput = true; output.Dispose(); }
+                candidates.Add((adapter, hasOutput, (ulong)d.DedicatedVideoMemory));
+            }
+            candidates.Sort((a, b) =>
+            {
+                int o = b.HasOutput.CompareTo(a.HasOutput);
+                return o != 0 ? o : b.Vram.CompareTo(a.Vram);
+            });
+            ID3D11Device? created = null;
+            foreach (var c in candidates)
+            {
+                if (created == null && D3D11.D3D11CreateDevice(c.Adapter, DriverType.Unknown, DeviceCreationFlags.BgraSupport, levels, out var dev).Success && dev != null)
+                    created = dev;
+                c.Adapter.Dispose();
+            }
+            return created;
+        }
+        catch { return null; }
+    }
+
+    public static bool IsDeviceLost(Exception e) =>
+        e is SharpGenException se && se.ResultCode.Code is D2DERR_RECREATE_TARGET or DXGI_ERROR_DEVICE_REMOVED or DXGI_ERROR_DEVICE_HUNG or DXGI_ERROR_DEVICE_RESET or DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+
+    public bool DeviceLost => _disposed || Device.DeviceRemovedReason.Failure;
 
     public void Attach(IntPtr hwnd, int width, int height)
     {
         if (_swap != null && width == Width && height == Height) return;
         Dc.Target = null;
         _target?.Dispose();
+        _target = null;
         Width = Math.Max(1, width);
         Height = Math.Max(1, height);
         if (_swap == null)
@@ -107,17 +168,37 @@ sealed class Gfx : IDisposable
     // a frame ahead of what Lanes draws round them (their shadows).
     public void End()
     {
-        Dc.EndDraw();
-        _swap!.Present(1, PresentFlags.None);
-        Frames.Add(System.Diagnostics.Stopwatch.GetTimestamp());
-        Thumbnail.Release();
+        try
+        {
+            Dc.EndDraw().CheckError();
+            _swap!.Present(1, PresentFlags.None).CheckError();
+            _dirty = false;
+            if (Frames.Count < 4096) Frames.Add(System.Diagnostics.Stopwatch.GetTimestamp());
+        }
+        finally
+        {
+            Thumbnail.Release();
+        }
     }
 
     // Direct3D frees the GPU memory of a released picture only once its queue of work is handed
-    // to the GPU, which showing a frame does. Between swipes Lanes replaces pictures without
-    // drawing (the screen's picture every 5 seconds), so it hands the queue over itself: else
-    // every replaced picture stays, some 8 MB each on a 1080p screen, until Windows runs out of memory.
-    public void Flush() => _context.Flush();
+    // to the GPU, which showing a frame does. MarkFreed records that a GPU bitmap was disposed
+    // so Flush only hits the driver when there is actually work to retire.
+    public void MarkFreed() => _dirty = true;
+
+    public void Flush()
+    {
+        if (!_dirty) return;
+        _dirty = false;
+        _context.Flush();
+    }
+
+    public void Trim()
+    {
+        _dirty = false;
+        _context.Flush();
+        try { _dxgi3?.Trim(); } catch { }
+    }
 
     // When each frame was handed over, for the timing line in the log after each animation.
     public readonly List<long> Frames = new();
@@ -143,6 +224,25 @@ sealed class Gfx : IDisposable
             new BitmapProperties1(new D2DPixelFormat(Format.B8G8R8A8_UNorm, p.Opaque ? D2DAlpha.Ignore : D2DAlpha.Premultiplied), 96, 96, BitmapOptions.None));
     }
 
+    // Uploads into an existing GPU bitmap of the same size when possible, avoiding GPU texture churn.
+    public ID2D1Bitmap1 UpdateOrCreate(ID2D1Bitmap1? existing, Pixels p, Native.RECT crop)
+    {
+        int l = Math.Clamp(crop.Left, 0, p.Width - 1), t = Math.Clamp(crop.Top, 0, p.Height - 1);
+        int r = Math.Clamp(crop.Right, l + 1, p.Width), b = Math.Clamp(crop.Bottom, t + 1, p.Height);
+        int w = r - l, h = b - t;
+        IntPtr src = p.Data + (nint)(((long)t * p.Width + l) * 4);
+        uint pitch = (uint)(p.Width * 4);
+        var alpha = p.Opaque ? D2DAlpha.Ignore : D2DAlpha.Premultiplied;
+        if (existing != null && existing.PixelSize.Width == w && existing.PixelSize.Height == h && existing.PixelFormat.AlphaMode == alpha)
+        {
+            existing.CopyFromMemory(src, pitch).CheckError();
+            return existing;
+        }
+        if (existing != null) { existing.Dispose(); MarkFreed(); }
+        return Dc.CreateBitmap(new SizeI(w, h), src, pitch,
+            new BitmapProperties1(new D2DPixelFormat(Format.B8G8R8A8_UNorm, alpha), 96, 96, BitmapOptions.None));
+    }
+
     // A smaller copy made once with high-quality filtering, so small pictures cost nothing per frame.
     // Call between frames only.
     public ID2D1Bitmap1 Scaled(ID2D1Bitmap1 src, int w, int h, float radius = 0)
@@ -150,56 +250,31 @@ sealed class Gfx : IDisposable
         var bmp = Dc.CreateBitmap(new SizeI(Math.Max(1, w), Math.Max(1, h)), IntPtr.Zero, 0,
             new BitmapProperties1(new D2DPixelFormat(Format.B8G8R8A8_UNorm, D2DAlpha.Premultiplied), 96, 96, BitmapOptions.Target));
         Dc.Target = bmp;
-        Dc.BeginDraw();
-        Dc.Clear(new Color4(0, 0, 0, 0));
-        RoundImage(src, 0, 0, w, h, radius, 1);
-        Dc.EndDraw();
-        Dc.Target = _target;
-        return bmp;
+        try
+        {
+            Dc.BeginDraw();
+            Dc.Clear(new Color4(0, 0, 0, 0));
+            RoundImage(src, 0, 0, w, h, radius, 1);
+            Dc.EndDraw().CheckError();
+            return bmp;
+        }
+        catch
+        {
+            bmp.Dispose();
+            MarkFreed();
+            throw;
+        }
+        finally
+        {
+            Dc.Target = _target;
+        }
     }
 
-    // Draws into memory instead of the screen: `draw` uses the overlay's coordinates, and the
-    // pixels returned are the w x h of them from (x, y), premultiplied. Call between frames only.
-    (int W, int H, ID2D1Bitmap1 Target, ID2D1Bitmap1 Cpu)? _offscreen;
-
-    public Pixels Offscreen(int x, int y, int w, int h, Action draw)
-    {
-        var format = new D2DPixelFormat(Format.B8G8R8A8_UNorm, D2DAlpha.Premultiplied);
-        // Kept for the next call: Lanes' pill is drawn this way on every frame of a swipe.
-        if (_offscreen is not { } off || off.W != w || off.H != h)
-        {
-            _offscreen?.Target.Dispose();
-            _offscreen?.Cpu.Dispose();
-            _offscreen = off = (w, h,
-                Dc.CreateBitmap(new SizeI(w, h), IntPtr.Zero, 0, new BitmapProperties1(format, 96, 96, BitmapOptions.Target)),
-                Dc.CreateBitmap(new SizeI(w, h), IntPtr.Zero, 0, new BitmapProperties1(format, 96, 96, BitmapOptions.CpuRead | BitmapOptions.CannotDraw)));
-        }
-        var (bmp, cpu) = (off.Target, off.Cpu);
-        Dc.Target = bmp;
-        Dc.BeginDraw();
-        Dc.Transform = Matrix3x2.CreateTranslation(-x, -y);
-        Dc.Clear(new Color4(0, 0, 0, 0));
-        draw();
-        Dc.EndDraw();
-        Dc.Transform = Matrix3x2.Identity;
-        Dc.Target = _target;
-        cpu.CopyFromBitmap(bmp);
-        var map = cpu.Map(MapOptions.Read);
-        var p = new Pixels(w, h, opaque: false);
-        unsafe
-        {
-            for (int row = 0; row < h; row++)
-                Buffer.MemoryCopy((void*)(map.Bits + row * map.Pitch), (void*)(p.Data + row * w * 4), w * 4, w * 4);
-        }
-        cpu.Unmap();
-        return p;
-    }
-
+    // Single solid-color brush reused across every draw call (zero GPU brush leaks).
     public ID2D1SolidColorBrush Brush(uint argb)
     {
-        if (!_brushes.TryGetValue(argb, out var b))
-            _brushes[argb] = b = Dc.CreateSolidColorBrush(Color(argb));
-        return b;
+        _brush.Color = Color(argb);
+        return _brush;
     }
 
     public static Color4 Color(uint argb) =>
@@ -220,12 +295,10 @@ sealed class Gfx : IDisposable
         return _formats[(size, weight, centred, family)] = f;
     }
 
-    readonly Dictionary<(string, IDWriteTextFormat), float> _widths = new();
-
     public float TextWidth(string text, IDWriteTextFormat format)
     {
         if (_widths.TryGetValue((text, format), out float w)) return w;
-        if (_widths.Count > 2000) _widths.Clear();
+        if (_widths.Count > 512) _widths.Clear();
         using var layout = Write.CreateTextLayout(text, format, 4000, 200);
         return _widths[(text, format)] = layout.Metrics.WidthIncludingTrailingWhitespace;
     }
@@ -244,7 +317,7 @@ sealed class Gfx : IDisposable
     public void Rect(float x, float y, float w, float h, uint argb) => Dc.FillRectangle(new Vortice.RawRectF(x, y, x + w, y + h), Brush(argb));
 
     public void Line(float x0, float y0, float x1, float y1, uint argb, float stroke) =>
-        Dc.DrawLine(new System.Numerics.Vector2(x0, y0), new System.Numerics.Vector2(x1, y1), Brush(argb), stroke);
+        Dc.DrawLine(new Vector2(x0, y0), new Vector2(x1, y1), Brush(argb), stroke);
 
     // A soft shadow made of stacked translucent rounded rectangles; cheap and good enough at UI sizes.
     public void Shadow(float x, float y, float w, float h, float r, float blur, float dy, float alpha)
@@ -282,7 +355,7 @@ sealed class Gfx : IDisposable
             MaskTransform = Matrix3x2.Identity,
             Opacity = opacity,
             LayerOptions = LayerOptions1.None,
-        }, null);
+        }, null!);
         Dc.DrawBitmap(bmp, new Vortice.RawRectF(x, y, x + w, y + h), 1, Vortice.Direct2D1.InterpolationMode.HighQualityCubic, null, null);
         Dc.PopLayer();
     }
@@ -292,27 +365,37 @@ sealed class Gfx : IDisposable
 
     public void Dispose()
     {
-        foreach (var b in _brushes.Values) b.Dispose();
+        if (_disposed) return;
+        _disposed = true;
+        _brush.Dispose();
         foreach (var f in _formats.Values) f.Dispose();
+        _formats.Clear();
+        _widths.Clear();
+        Dc.Target = null;
         _target?.Dispose();
         _swap?.Dispose();
+        if (_waitable != IntPtr.Zero) { CloseHandle(_waitable); _waitable = IntPtr.Zero; }
         Dc.Dispose();
         _d2dDevice.Dispose();
         _d2dFactory.Dispose();
         _factory.Dispose();
+        _dxgi3?.Dispose();
         Write.Dispose();
+        // Force deferred destruction of the flip-model swap chain before creating a replacement on the same HWND.
+        try { _context.ClearState(); _context.Flush(); } catch { }
+        _context.Dispose();
         Device.Dispose();
     }
 
-    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-    static extern uint WaitForSingleObjectEx(IntPtr handle, uint ms, bool alertable);
+    [DllImport("kernel32.dll")] static extern uint WaitForSingleObjectEx(IntPtr handle, uint ms, bool alertable);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
 }
 
 // A picture in memory: 32-bit BGRA, premultiplied (opaque here), top row first.
 sealed class Pixels : IDisposable
 {
     public readonly int Width, Height;
-    public readonly IntPtr Data;
+    public IntPtr Data { get; private set; }
     public readonly bool Opaque;
 
     public Pixels(int width, int height, bool opaque = true)
@@ -320,7 +403,7 @@ sealed class Pixels : IDisposable
         Width = width;
         Height = height;
         Opaque = opaque;
-        Data = System.Runtime.InteropServices.Marshal.AllocHGlobal(width * height * 4);
+        Data = Marshal.AllocHGlobal((nint)((long)width * height * 4));
     }
 
     public Pixels Copy()
@@ -328,6 +411,35 @@ sealed class Pixels : IDisposable
         var p = new Pixels(Width, Height, Opaque);
         unsafe { Buffer.MemoryCopy((void*)Data, (void*)p.Data, (long)Width * Height * 4, (long)Width * Height * 4); }
         return p;
+    }
+
+    // Crops `r` out of this picture into a new smaller Pixels.
+    public Pixels Crop(Native.RECT r)
+    {
+        int l = Math.Clamp(r.Left, 0, Math.Max(0, Width - 1)), t = Math.Clamp(r.Top, 0, Math.Max(0, Height - 1));
+        int right = Math.Clamp(r.Right, l + 1, Width), b = Math.Clamp(r.Bottom, t + 1, Height);
+        var p = new Pixels(right - l, b - t, Opaque);
+        unsafe
+        {
+            for (int y = 0; y < p.Height; y++)
+                Buffer.MemoryCopy((byte*)Data + ((long)(t + y) * Width + l) * 4, (byte*)p.Data + (long)y * p.Width * 4, (long)p.Width * 4, (long)p.Width * 4);
+        }
+        return p;
+    }
+
+    // Copies a smaller `patch` into this picture at `(dstX, dstY)`.
+    public void PasteAt(Pixels patch, int dstX, int dstY)
+    {
+        int x0 = Math.Max(0, dstX), y0 = Math.Max(0, dstY);
+        int x1 = Math.Min(Width, dstX + patch.Width), y1 = Math.Min(Height, dstY + patch.Height);
+        if (x1 <= x0 || y1 <= y0) return;
+        int srcX = x0 - dstX, srcY = y0 - dstY, cols = x1 - x0;
+        unsafe
+        {
+            for (int y = 0; y < y1 - y0; y++)
+                Buffer.MemoryCopy((byte*)patch.Data + ((long)(srcY + y) * patch.Width + srcX) * 4,
+                    (byte*)Data + ((long)(y0 + y) * Width + x0) * 4, (long)cols * 4, (long)cols * 4);
+        }
     }
 
     // The part `r` of a picture of the same size, copied in.
@@ -378,5 +490,12 @@ sealed class Pixels : IDisposable
         return 0xFF000000 | (uint)(best.R / best.N) << 16 | (uint)(best.G / best.N) << 8 | (uint)(best.B / best.N);
     }
 
-    public void Dispose() => System.Runtime.InteropServices.Marshal.FreeHGlobal(Data);
+    public void Dispose()
+    {
+        if (Data != IntPtr.Zero)
+        {
+            Marshal.FreeHGlobal(Data);
+            Data = IntPtr.Zero;
+        }
+    }
 }

@@ -286,7 +286,9 @@ click it.
   critically damped spring that starts at the fingers' speed; `LaneMap.cs` keeps the
   lanes; `Strip.cs` lays out the overview's lane rows and works out where a dragged desktop
   goes; `Spread.cs` lays out its windows; `Shadow.cs` works out a window's shadow, shared by
-  the desktop and the overview.
+  the desktop and the overview; `PixelDraw.cs` draws the lane pill directly into pixels
+  without a GPU readback; `PictureRetention.cs` decides which desktop pictures stay warm on
+  the GPU.
 - `src/Lanes`: `Touchpad.cs` reads raw HID reports; `Engine*.cs` runs everything a swipe
   needs on one thread: each frame is drawn right after the freshest report with Direct2D
   on a flip-model swap chain (`Gfx.cs`) in a topmost window shown on every desktop and

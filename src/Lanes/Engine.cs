@@ -12,6 +12,36 @@ namespace Lanes;
 sealed partial class Engine : IGestureSink
 {
     const int WM_COMMAND_QUEUED = WM_USER + 1, WM_DESKTOP_CHANGED = WM_USER + 2;
+    const double IdleGpuTrimSeconds = 45.0;
+    const long IdleSnapshotMs = 20_000;
+    const long IdleWindowCheckMs = 3_000;
+    const long DeskRefreshMs = 120_000;
+
+    sealed record CompressedSnap(byte[] Jpeg, int Width, int Height, long Version);
+    sealed record PillPatch(Pixels Pixels, RECT Rect, int MonW, int MonH);
+
+    // Deduplicated per wallpaper file path (many desktops share one wallpaper).
+    sealed class WallpaperAsset : IDisposable
+    {
+        public byte[] SharpJpeg;
+        public Pixels Blurred;
+        public Pixels? TaskbarStrip;
+        public RECT TaskbarRect;
+        public int Width, Height;
+
+        public WallpaperAsset(byte[] sharpJpeg, Pixels blurred, Pixels? taskbarStrip, RECT taskbarRect, int w, int h)
+        {
+            SharpJpeg = sharpJpeg; Blurred = blurred; TaskbarStrip = taskbarStrip; TaskbarRect = taskbarRect; Width = w; Height = h;
+        }
+
+        public void Dispose()
+        {
+            Blurred.Dispose();
+            TaskbarStrip?.Dispose();
+        }
+    }
+
+    sealed record DeskAsset(byte[] Jpeg, int Width, int Height, long At);
 
     readonly Settings _settings;
     readonly Tuning _tuning = new();
@@ -29,29 +59,50 @@ sealed partial class Engine : IGestureSink
     LaneMap _lanes = new();
     Guid _current;
 
-    // Pictures of each desktop as it looked when last seen, on the CPU and on the GPU.
-    readonly Dictionary<Guid, Pixels> _snapshots = new();
+    // Pictures of each desktop: small compressed JPEGs in RAM (~150 KB each instead of 8.3 MB),
+    // and GPU bitmaps kept only for the current desktop and its immediate neighbors while active.
+    readonly Dictionary<Guid, CompressedSnap> _snapshots = new();
+    readonly Dictionary<Guid, PillPatch> _pillPatches = new();
     readonly Dictionary<Guid, ID2D1Bitmap1> _bitmaps = new();
     readonly Dictionary<Guid, ID2D1Bitmap1> _tilePictures = new();
-    readonly Dictionary<Guid, (Pixels Sharp, Pixels Blurred, string? Path)> _wallpaperPixels = new();
-    readonly Dictionary<Guid, (ID2D1Bitmap1 Sharp, ID2D1Bitmap1 Blurred)> _wallpapers = new();
+    readonly Dictionary<Guid, string> _wallpaperKey = new();
+    readonly Dictionary<string, WallpaperAsset> _wallpaperAssets = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, ID2D1Bitmap1> _wallpaperSharpGpu = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, ID2D1Bitmap1> _wallpaperBlurredGpu = new(StringComparer.OrdinalIgnoreCase);
     // Whether a window covered the whole screen (the taskbar hidden) when the picture was taken.
     readonly Dictionary<Guid, bool> _fullScreen = new();
     Dark _dark = null!;
-    // Each desktop itself, wallpaper and icons, as the overview shows it under the windows.
-    readonly Dictionary<Guid, (Pixels Pixels, long At)> _deskPixels = new();
-    readonly Dictionary<Guid, ID2D1Bitmap1> _deskBitmaps = new();
+    // Each unique wallpaper's desktop background (wallpaper + icons) as a compressed JPEG in RAM
+    // and an on-demand GPU bitmap for the overview.
+    readonly Dictionary<string, DeskAsset> _deskAssets = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, ID2D1Bitmap1> _deskBitmaps = new(StringComparer.OrdinalIgnoreCase);
     Task? _deskTask;
+    // GPU bitmaps superseded while a switch is drawing them; freed once the switch finishes.
+    readonly List<ID2D1Bitmap1> _deferredGpu = new();
+    // Parallel JPEG decodes kicked off on finger touch / Win+Ctrl so neighbors upload in ~1 ms.
+    readonly Dictionary<Guid, Task<Pixels?>> _prewarm = new();
+    (string Key, Task<Pixels?> Task)? _prewarmDesk;
+    long _snapVersion;
     // The overlay area the pictures on the GPU are cut for.
     RECT _picturesFor;
     Task<(Pixels Pixels, IntPtr KeepUnder)>? _touchCapture;
     Guid _touchCaptureOf;
     // Fingers on each touchpad in its last report (a laptop's own pad keeps reporting none).
     readonly Dictionary<IntPtr, int> _fingersOn = new();
-    bool Touching => _fingersOn.Values.Any(n => n > 0);
+    bool Touching
+    {
+        get
+        {
+            foreach (var n in _fingersOn.Values) if (n > 0) return true;
+            return false;
+        }
+    }
     readonly Dictionary<IntPtr, long> _lastReport = new();
     readonly Dictionary<Guid, string> _titles = new();
     long _lastSnapshot;
+    double _lastActiveAt;
+    bool _gpuTrimmed;
+    long _lastGfxRecover;
 
     SwitchState? _switch;
     OverviewState? _overview;
@@ -92,6 +143,12 @@ sealed partial class Engine : IGestureSink
     bool _running = true;
 
     double Now => _clock.Elapsed.TotalSeconds;
+
+    void MarkActive()
+    {
+        _lastActiveAt = Now;
+        _gpuTrimmed = false;
+    }
 
     void Run(ManualResetEventSlim started)
     {
@@ -136,6 +193,7 @@ sealed partial class Engine : IGestureSink
                 BrightnessKeys.Start(on => Post(() => _dark.Set(on)));
             }
             else Status?.Invoke("This Windows version is not supported");
+            MarkActive();
             PrepareWallpapers();
             ComposeMissing();
         }
@@ -156,7 +214,7 @@ sealed partial class Engine : IGestureSink
                     if (!MessageLoop.Pump()) break;
                     // Only windows flying to or from the taskbar: the overlay's frames are not shown.
                     if (_switch == null && _overview == null) DwmFlush();
-                    else _gfx.WaitForFrame();
+                    else _gfx?.WaitForFrame();
                     if (!MessageLoop.Pump()) break;
                     Tick();
                     if (Animating || _overlay.Shown) Render();
@@ -167,8 +225,12 @@ sealed partial class Engine : IGestureSink
                 }
                 else
                 {
-                    // Faster while Lanes' pill is fading after a switch.
-                    MessageLoop.Wait(_map.Shown || _revealAt > 0 || WindowsPill.Hidden ? 15u : 200u);
+                    // Faster while Lanes' pill is fading, a volume reveal is pending, or fingers are down;
+                    // deep 1000 ms sleep when completely idle to keep background CPU near 0%.
+                    uint waitMs = _map.Shown || _revealAt > 0 || WindowsPill.Hidden ? 15u
+                        : Touching || _retakeAt > 0 || _overview != null ? 200u
+                        : 1000u;
+                    MessageLoop.Wait(waitMs);
                     if (!MessageLoop.Pump()) break;
                     Tick();
                     Idle();
@@ -177,13 +239,47 @@ sealed partial class Engine : IGestureSink
             catch (Exception e)
             {
                 Log.Write($"engine: {e}");
-                Reset();
+                if (Gfx.IsDeviceLost(e) || _gfx == null || _gfx.DeviceLost) RecoverGfx();
+                else Reset();
             }
         }
+        Shutdown();
+    }
+
+    void Shutdown()
+    {
+        Reset();
+        DiscardTouchCapture();
+        DiscardPrewarm();
+        if (_minimizeHook != IntPtr.Zero) { UnhookWinEvent(_minimizeHook); _minimizeHook = IntPtr.Zero; }
+        _winTab?.Dispose();
+        _altTab?.Dispose();
+        Buttons?.Dispose();
         _awake?.Dispose();
         _shadows?.Dispose();
-        _overlay.Hide();
-        _map.Hide();
+        _touchpad?.Dispose();
+        _sprite?.Dispose();
+        DisposeAllGpuBitmaps();
+        foreach (var p in _pillPatches.Values) p.Pixels.Dispose();
+        _pillPatches.Clear();
+        lock (_wallpaperAssets)
+        {
+            foreach (var a in _wallpaperAssets.Values) a.Dispose();
+            _wallpaperAssets.Clear();
+        }
+        lock (_retired)
+        {
+            foreach (var (p, _) in _retired) p.Dispose();
+            _retired.Clear();
+        }
+        Capture.ReleaseScratch();
+        _gfx?.Dispose();
+        _overlay?.Hide();
+        _overlay?.DestroyHandle();
+        _map?.Dispose();
+        _flightWindow?.DestroyHandle();
+        _dark?.DestroyHandle();
+        _msg?.DestroyHandle();
         WindowsPill.Restore();
     }
 
@@ -269,6 +365,7 @@ sealed partial class Engine : IGestureSink
     void Render()
     {
         _redraw = false;
+        if (_gfx == null) return;
         if (_switch != null) RenderSwitch();
         else if (_overview != null) RenderOverview();
     }
@@ -279,13 +376,90 @@ sealed partial class Engine : IGestureSink
         try
         {
             Thumbnail.Release();
-            _switch = null;
+            if (_switch is { } sw)
+            {
+                foreach (var (_, thumb) in sw.PreviousWindows.Concat(sw.NextWindows).Concat(sw.FromWindows)) thumb.Dispose();
+                _switch = null;
+            }
             CloseOverviewNow();
-            _overlay.Hide();
-            _map.Hide();
+            _overlay?.Hide();
+            _map?.Hide();
             _ignoring = false;
+            FlushDeferredGpu();
+            _gfx?.Frames.Clear();
         }
         catch { }
+    }
+
+    // Recreates Direct3D/Direct2D after GPU driver reset (D2DERR_RECREATE_TARGET / DEVICE_REMOVED)
+    // or display reconfiguration, instead of failing every 5 seconds until restart.
+    void RecoverGfx()
+    {
+        Reset();
+        long now = Environment.TickCount64;
+        if (now - _lastGfxRecover < 2000) return;
+        _lastGfxRecover = now;
+        Gfx? next = null;
+        try
+        {
+            DisposeAllGpuBitmaps();
+            var old = _gfx;
+            _gfx = null!;
+            old?.Dispose();
+            _overlay.PickArea();
+            _picturesFor = _overlay.Area;
+            next = new Gfx();
+            next.Attach(_overlay.Handle, _overlay.Area.Width, _overlay.Area.Height);
+            _gfx = next;
+            next = null;
+            Log.Write("graphics recovered");
+        }
+        catch (Exception ex)
+        {
+            next?.Dispose();
+            Log.Write($"graphics recover failed: {ex.Message}");
+        }
+    }
+
+    void DisposeAllGpuBitmaps()
+    {
+        foreach (var b in _bitmaps.Values) b.Dispose();
+        foreach (var b in _tilePictures.Values) b.Dispose();
+        foreach (var b in _wallpaperSharpGpu.Values) b.Dispose();
+        foreach (var b in _wallpaperBlurredGpu.Values) b.Dispose();
+        foreach (var b in _deskBitmaps.Values) b.Dispose();
+        foreach (var b in _deferredGpu) b.Dispose();
+        _bitmaps.Clear();
+        _tilePictures.Clear();
+        _wallpaperSharpGpu.Clear();
+        _wallpaperBlurredGpu.Clear();
+        _deskBitmaps.Clear();
+        _deferredGpu.Clear();
+        _gfx?.MarkFreed();
+    }
+
+    bool InUseBySwitch(ID2D1Bitmap1 bmp) =>
+        _switch is { } s && (s.FromPicture == bmp || s.PreviousPicture == bmp || s.NextPicture == bmp);
+
+    void DisposeGpu(ID2D1Bitmap1 bmp)
+    {
+        if (InUseBySwitch(bmp)) _deferredGpu.Add(bmp);
+        else { bmp.Dispose(); _gfx?.MarkFreed(); }
+    }
+
+    void FlushDeferredGpu(ID2D1Bitmap1? keep = null)
+    {
+        if (_deferredGpu.Count == 0) return;
+        bool kept = false;
+        for (int i = _deferredGpu.Count - 1; i >= 0; i--)
+        {
+            var b = _deferredGpu[i];
+            if (keep != null && ReferenceEquals(b, keep)) { kept = true; continue; }
+            b.Dispose();
+            _deferredGpu.RemoveAt(i);
+            _gfx?.MarkFreed();
+        }
+        if (!kept) _deferredGpu.Clear();
     }
 
     // ---------- desktops and lanes ----------
@@ -338,10 +512,11 @@ sealed partial class Engine : IGestureSink
         }
         _current = now;
         _lastSwitchAt = Now;
+        MarkActive();
         _lanes.Reconcile(Desktops.All(), _current);
         Settings.SaveLanes(_lanes);
         // A fresh picture in a moment, once the desktop has drawn and Windows' "Desktop N" pill is gone.
-        _lastSnapshot = Environment.TickCount64 - 2500;
+        _lastSnapshot = Environment.TickCount64 - (IdleSnapshotMs - 2500);
         PrepareWallpapers();
     }
 
@@ -362,32 +537,62 @@ sealed partial class Engine : IGestureSink
 
     // ---------- pictures ----------
 
-    void Idle()
+    void Idle(bool forceSnapshot = false)
     {
         if (!Ready || _overlay.Shown || _switch != null || _overview != null || Touching) return;
-        // Pictures let go since the last frame are freed (see Gfx.Flush).
+        FlushDeferredGpu();
+        DiscardPrewarm();
+        if (_gfx == null || _gfx.DeviceLost) { RecoverGfx(); return; }
+        // Pictures let go since the last frame are freed only when dirty.
         _gfx.Flush();
         long now = Environment.TickCount64;
-        if (now - _lastWindowCheck >= 1000)
+        bool userIdle = !forceSnapshot && !_demo && IdleInputMs() > IdleSnapshotMs;
+        if (now - _lastWindowCheck >= IdleWindowCheckMs)
         {
             _lastWindowCheck = now;
-            CheckOtherDesktops();
+            if (!userIdle) CheckOtherDesktops();
             ForgetClosed();
             CloseEmptiedFullScreen();
             LookAtTheme();
+            EvictDistantGpu();
         }
-        if (now - _lastSnapshot < 5000) return;
+        bool idleExpired = !forceSnapshot && !_demo && Now - _lastActiveAt >= IdleGpuTrimSeconds;
+        if (idleExpired && !_gpuTrimmed) TrimIdleGpu();
+        if (!forceSnapshot && (now - _lastSnapshot < IdleSnapshotMs || userIdle)) return;
         _lastSnapshot = now;
         _awake?.Renew();
         // As at touch time, windows that leave themselves out of Lanes' pictures (Ciao) do.
-        Remember(_current, Capture.ScreenWithout(PointerMonitor().Monitor, _overlay.Handle, out _));
-        Warm();
+        Pixels snap;
+        try { snap = Capture.ScreenWithout(PointerMonitor().Monitor, _overlay.Handle, out _); }
+        finally { if (idleExpired) Capture.ReleaseScratch(); }
+        Remember(_current, snap, uploadGpu: !idleExpired);
+        if (!idleExpired) Warm();
         TakeDesk();
     }
 
-    // A desktop that was closed leaves its pictures behind (some 50 MB on a 1080p screen):
-    // they go. A wallpaper replaced by a newer one may still be read by a picture being made on
-    // the thread pool, so it goes a few seconds later.
+    // Evicts GPU bitmaps for desktops that are no longer current or an immediate neighbor.
+    void EvictDistantGpu()
+    {
+        var drop = PictureRetention.GpuToEvict(_bitmaps.Keys, _lanes, _current, idleExpired: false);
+        foreach (var d in drop)
+            if (_bitmaps.Remove(d, out var bmp)) DisposeGpu(bmp);
+    }
+
+    // After 45 s with no swipes or overview, drops full-screen GPU bitmaps and scratch DIBs
+    // (keeping tiny compressed JPEGs in RAM) so idle memory stays minimal.
+    void TrimIdleGpu()
+    {
+        _gpuTrimmed = true;
+        foreach (var b in _bitmaps.Values) b.Dispose();
+        foreach (var b in _deskBitmaps.Values) b.Dispose();
+        foreach (var b in _wallpaperSharpGpu.Values) b.Dispose();
+        _bitmaps.Clear();
+        _deskBitmaps.Clear();
+        _wallpaperSharpGpu.Clear();
+        Capture.ReleaseScratch();
+        _gfx.Trim();
+    }
+
     readonly List<(Pixels Pixels, long At)> _retired = new();
 
     void Retire(Pixels p)
@@ -430,23 +635,20 @@ sealed partial class Engine : IGestureSink
         var all = Desktops.All().ToHashSet();
         // Windows did not answer (Explorer restarting): nothing is known to be closed.
         if (all.Count == 0) return;
-        List<Guid> walls;
-        lock (_wallpaperPixels) walls = _wallpaperPixels.Keys.ToList();
-        foreach (var d in _snapshots.Keys.Concat(walls).Concat(_deskPixels.Keys).Concat(_bitmaps.Keys)
-            .Concat(_tilePictures.Keys).Concat(_wallpapers.Keys).Concat(_deskBitmaps.Keys).Where(d => !all.Contains(d)).Distinct().ToList())
+        foreach (var d in _snapshots.Keys.Concat(_wallpaperKey.Keys).Concat(_bitmaps.Keys)
+            .Concat(_tilePictures.Keys).Concat(_pillPatches.Keys).Where(d => !all.Contains(d)).Distinct().ToList())
         {
-            if (_snapshots.Remove(d, out var snap)) snap.Dispose();
-            if (_bitmaps.Remove(d, out var bmp)) bmp.Dispose();
-            if (_tilePictures.Remove(d, out var tile)) tile.Dispose();
-            if (_wallpapers.Remove(d, out var w)) { w.Sharp.Dispose(); w.Blurred.Dispose(); }
-            if (_deskPixels.Remove(d, out var desk)) desk.Pixels.Dispose();
-            if (_deskBitmaps.Remove(d, out var db)) db.Dispose();
-            lock (_wallpaperPixels)
-                if (_wallpaperPixels.Remove(d, out var wp)) { Retire(wp.Sharp); Retire(wp.Blurred); }
+            _snapshots.Remove(d);
+            _wallpaperKey.Remove(d);
+            if (_pillPatches.Remove(d, out var patch)) patch.Pixels.Dispose();
+            if (_bitmaps.Remove(d, out var bmp)) DisposeGpu(bmp);
+            if (_tilePictures.Remove(d, out var tile)) { tile.Dispose(); _gfx.MarkFreed(); }
+            if (_prewarm.Remove(d, out var pt)) DisposePixelsTask(pt);
             _windowsSeen.Remove(d);
             _fullScreen.Remove(d);
             Log.Write("pictures of a closed desktop let go");
         }
+        PruneUnusedWallpaperAssets();
         lock (_retired)
             for (int i = _retired.Count - 1; i >= 0; i--)
                 if (Environment.TickCount64 - _retired[i].At > 10000)
@@ -456,31 +658,74 @@ sealed partial class Engine : IGestureSink
                 }
     }
 
-    // The desktop under the windows (wallpaper and icons), taken now and then on the thread pool:
-    // icons change seldom, and the overview needs it at once.
+    void PruneUnusedWallpaperAssets()
+    {
+        var referenced = _wallpaperKey.Values;
+        List<string> unusedAssets;
+        lock (_wallpaperAssets) unusedAssets = PictureRetention.UnusedKeys(_wallpaperAssets.Keys, referenced);
+        foreach (var key in unusedAssets)
+        {
+            lock (_wallpaperAssets)
+                if (_wallpaperAssets.Remove(key, out var asset))
+                {
+                    Retire(asset.Blurred);
+                    if (asset.TaskbarStrip != null) Retire(asset.TaskbarStrip);
+                }
+            if (_wallpaperSharpGpu.Remove(key, out var sg)) DisposeGpu(sg);
+            if (_wallpaperBlurredGpu.Remove(key, out var bg)) { bg.Dispose(); _gfx.MarkFreed(); }
+            _deskAssets.Remove(key);
+            if (_deskBitmaps.Remove(key, out var db)) { db.Dispose(); _gfx.MarkFreed(); }
+        }
+    }
+
+    string KeyFor(Guid desktop)
+    {
+        if (_wallpaperKey.TryGetValue(desktop, out var key)) return key;
+        return _wallpaperKey[desktop] = Capture.WallpaperPath(desktop) ?? "";
+    }
+
+    // The desktop under the windows (wallpaper and icons), deduplicated by wallpaper path,
+    // stored compressed (~150 KB) in RAM and uploaded to GPU only when needed by the overview.
     void TakeDesk()
     {
         if (_deskTask is { IsCompleted: false }) return;
-        if (_deskPixels.TryGetValue(_current, out var had) && Environment.TickCount64 - had.At < 30000) return;
+        string key = KeyFor(_current);
+        if (_deskAssets.TryGetValue(key, out var had) && Environment.TickCount64 - had.At < DeskRefreshMs) return;
         var desktop = _current;
         var monitor = PointerMonitor().Monitor;
-        _deskTask = Task.Run(() => Capture.Desktop(monitor)).ContinueWith(t => Post(() =>
+        _deskTask = Task.Run(() =>
         {
-            if (t.Status != TaskStatus.RanToCompletion || t.Result is not { } p) return;
+            using var p = Capture.Desktop(monitor);
+            if (p == null) return (DeskAsset?)null;
+            return new DeskAsset(Capture.EncodeJpeg(p), p.Width, p.Height, Environment.TickCount64);
+        }).ContinueWith(t => Post(() =>
+        {
+            if (t.Status != TaskStatus.RanToCompletion || t.Result is not { } asset) return;
             // Taken while Windows was switching: it may show the other desktop's wallpaper.
-            if (desktop != _current || Now - _lastSwitchAt < 1) { p.Dispose(); return; }
-            if (_deskPixels.Remove(desktop, out var old)) old.Pixels.Dispose();
-            _deskPixels[desktop] = (p, Environment.TickCount64);
-            if (_deskBitmaps.Remove(desktop, out var b)) b.Dispose();
+            if (desktop != _current || Now - _lastSwitchAt < 1) return;
+            _deskAssets[key] = asset;
+            if (_deskBitmaps.Remove(key, out var b)) { b.Dispose(); _gfx.MarkFreed(); }
         }));
     }
 
     ID2D1Bitmap1? DeskPicture(Guid desktop)
     {
-        if (_deskBitmaps.TryGetValue(desktop, out var b)) return b;
-        if (_deskPixels.TryGetValue(desktop, out var d) && d.Pixels.Width == _overlay.Monitor.Width && d.Pixels.Height == _overlay.Monitor.Height)
-            return _deskBitmaps[desktop] = _gfx.Bitmap(d.Pixels, Inner);
-        return Wallpaper(desktop)?.Sharp;
+        string key = KeyFor(desktop);
+        if (_deskBitmaps.TryGetValue(key, out var b)) return b;
+        Pixels? decoded = TakePrewarmDesk(key);
+        if (decoded == null && _deskAssets.TryGetValue(key, out var d)
+            && d.Width == _overlay.Monitor.Width && d.Height == _overlay.Monitor.Height)
+            decoded = Capture.DecodeJpeg(d.Jpeg);
+        if (decoded != null)
+        {
+            try
+            {
+                if (decoded.Width == _overlay.Monitor.Width && decoded.Height == _overlay.Monitor.Height)
+                    return _deskBitmaps[key] = _gfx.Bitmap(decoded, Inner);
+            }
+            finally { decoded.Dispose(); }
+        }
+        return WallpaperSharp(desktop);
     }
 
     // ---------- windows moved to other desktops ----------
@@ -522,35 +767,36 @@ sealed partial class Engine : IGestureSink
     void Redraw(Guid d, List<AppWindow>? came, List<AppWindow> windows, RECT monitor)
     {
         _snapshots.TryGetValue(d, out var had);
-        var start = came != null && had != null && had.Width == monitor.Width && had.Height == monitor.Height ? had.Copy() : null;
+        byte[]? baseJpeg = came != null && had != null && had.Width == monitor.Width && had.Height == monitor.Height ? had.Jpeg : null;
+        string key = KeyFor(d);
         var front = windows.Count > 0 ? windows[^1] : null;
         bool full = front != null && front.Frame.Left <= monitor.Left && front.Frame.Top <= monitor.Top
             && front.Frame.Right >= monitor.Right && front.Frame.Bottom >= monitor.Bottom;
         _redrawing.Add(d);
         Task.Run(() =>
         {
-            Pixels picture;
-            if (start != null)
+            Pixels? picture = baseJpeg != null ? Capture.DecodeJpeg(baseJpeg) : null;
+            if (picture != null) Capture.DrawWindows(picture, came!, monitor);
+            else
             {
-                picture = start;
-                Capture.DrawWindows(picture, came!, monitor);
+                using var wall = WallpaperPixels(d, key, monitor);
+                picture = Capture.Composed(wall, windows, monitor);
             }
-            else picture = Capture.Composed(WallpaperPixels(d, monitor), windows, monitor);
-            return picture;
+            using (picture) return (Jpeg: Capture.EncodeJpeg(picture), picture.Width, picture.Height);
         }).ContinueWith(t => Post(() =>
         {
             _redrawing.Remove(d);
-            if (t.Status != TaskStatus.RanToCompletion) { start?.Dispose(); return; }
-            var p = t.Result;
+            if (t.Status != TaskStatus.RanToCompletion) return;
             // You went there meanwhile: the picture taken then is newer.
-            if (d == _current || _snapshots.GetValueOrDefault(d) != had) { p.Dispose(); return; }
-            had?.Dispose();
-            _snapshots[d] = p;
-            if (_bitmaps.Remove(d, out var bmp)) bmp.Dispose();
-            if (_tilePictures.Remove(d, out var tile)) tile.Dispose();
+            if (d == _current || _snapshots.GetValueOrDefault(d) != had) return;
+            var (jpeg, w, h) = t.Result;
+            _snapshots[d] = new CompressedSnap(jpeg, w, h, ++_snapVersion);
+            if (_bitmaps.Remove(d, out var bmp)) DisposeGpu(bmp);
+            if (_tilePictures.Remove(d, out var tile)) { tile.Dispose(); _gfx.MarkFreed(); }
+            if (_prewarm.Remove(d, out var pt)) DisposePixelsTask(pt);
             _fullScreen[d] = full;
             Repicture(d);
-            Log.Write($"picture of desktop {Desktops.IndexOf(d) + 1} {(start != null ? $"took in {string.Join(", ", came!.Select(w => w.App))}" : "made again from its windows")}");
+            Log.Write($"picture of desktop {Desktops.IndexOf(d) + 1} {(baseJpeg != null ? $"took in {string.Join(", ", came!.Select(w => w.App))}" : "made again from its windows")}");
         }));
     }
 
@@ -564,25 +810,27 @@ sealed partial class Engine : IGestureSink
         }
     }
 
-    // The wallpaper of a desktop on this monitor, made now if Lanes has none of that size yet.
-    Pixels WallpaperPixels(Guid d, RECT monitor)
+    // Caller must Dispose the returned Pixels (decoded on demand so wallpapers don't sit as 8.3 MB in RAM).
+    Pixels WallpaperPixels(Guid d, string key, RECT monitor)
     {
-        (Pixels Sharp, Pixels Blurred, string? Path) wall;
-        bool have;
-        lock (_wallpaperPixels) have = _wallpaperPixels.TryGetValue(d, out wall);
-        if (!have || wall.Sharp.Width != monitor.Width || wall.Sharp.Height != monitor.Height) wall = MakeWallpaper(d, monitor);
-        return wall.Sharp;
+        var asset = EnsureWallpaperAsset(d, key, monitor);
+        return Capture.DecodeJpeg(asset.SharpJpeg) ?? MakeWallpaperPixels(key.Length > 0 ? key : null, monitor);
+    }
+
+    static Pixels MakeWallpaperPixels(string? path, RECT monitor)
+    {
+        using var bmp = Capture.Wallpaper(path, monitor.Width, monitor.Height);
+        return Capture.FromBitmap(bmp);
     }
 
     // ---------- the taskbar in pictures ----------
 
-    // A picture shows the wallpaper where the taskbar is: in a swipe the one taskbar is the live
-    // one, which stays put over all desktops, with the desktops sliding under it.
+    static readonly string[] TaskbarClasses = { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" };
 
     // Where the taskbar is in a picture of the whole monitor.
     static RECT? TaskbarOn(RECT monitor)
     {
-        foreach (var cls in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" })
+        foreach (var cls in TaskbarClasses)
             for (IntPtr h = IntPtr.Zero; (h = FindWindowEx(IntPtr.Zero, h, cls, null)) != IntPtr.Zero;)
             {
                 if (!IsWindowVisible(h)) continue;
@@ -598,58 +846,118 @@ sealed partial class Engine : IGestureSink
     void Warm()
     {
         Picture(_current);
-        foreach (var d in new[] { Direction.Left, Direction.Right, Direction.Up, Direction.Down })
-            if (_lanes.Neighbor(_current, d) is Guid n) Picture(n);
+        if (_lanes.Neighbor(_current, Direction.Left) is Guid l) Picture(l);
+        if (_lanes.Neighbor(_current, Direction.Right) is Guid r) Picture(r);
+        if (_lanes.Neighbor(_current, Direction.Up) is Guid u) Picture(u);
+        if (_lanes.Neighbor(_current, Direction.Down) is Guid d) Picture(d);
     }
 
-    void Remember(Guid desktop, Pixels pixels)
+    // Uploads `pixels` to GPU immediately (if active), updates the tiny pill patch, and compresses
+    // to JPEG asynchronously on the thread pool before disposing `pixels`.
+    void Remember(Guid desktop, Pixels pixels, bool uploadGpu = true)
     {
-        if (_snapshots.TryGetValue(desktop, out var old) && old != pixels)
+        int w = pixels.Width, h = pixels.Height;
+        long ver;
+        try
         {
-            CoverPill(pixels, old);
-            old.Dispose();
+            var monitor = PointerMonitor().Monitor;
+            CoverPill(desktop, pixels, monitor);
+            SavePillPatch(desktop, pixels, monitor);
+
+            _fullScreen[desktop] = FullScreenInFront(w, h);
+            if (!_fullScreen[desktop] && monitor.Width == w && monitor.Height == h && TaskbarOn(monitor) is RECT bar)
+            {
+                string key = KeyFor(desktop);
+                Pixels? strip = null;
+                RECT stripRect = default;
+                lock (_wallpaperAssets)
+                    if (_wallpaperAssets.TryGetValue(key, out var wa) && wa.Width == w && wa.Height == h && wa.TaskbarStrip != null)
+                    { strip = wa.TaskbarStrip; stripRect = wa.TaskbarRect; }
+                if (strip != null && stripRect.Left == bar.Left && stripRect.Top == bar.Top && stripRect.Width == bar.Width && stripRect.Height == bar.Height)
+                    pixels.PasteAt(strip, bar.Left, bar.Top);
+                else pixels.Fill(bar, pixels.Plain(bar));
+            }
+
+            if (uploadGpu && w == _overlay.Monitor.Width && h == _overlay.Monitor.Height)
+            {
+                _bitmaps.TryGetValue(desktop, out var existing);
+                // Update in-place if not currently held by an active switch; else replace and defer disposal.
+                if (existing != null && InUseBySwitch(existing))
+                {
+                    DisposeGpu(existing);
+                    _bitmaps[desktop] = _gfx.Bitmap(pixels, Inner);
+                }
+                else _bitmaps[desktop] = _gfx.UpdateOrCreate(existing, pixels, Inner);
+            }
+            else if (_bitmaps.Remove(desktop, out var oldBmp)) DisposeGpu(oldBmp);
+
+            if (_tilePictures.Remove(desktop, out var tile)) { tile.Dispose(); _gfx?.MarkFreed(); }
+            if (_prewarm.Remove(desktop, out var pt)) DisposePixelsTask(pt);
+            ver = ++_snapVersion;
         }
-        _snapshots[desktop] = pixels;
-        if (_bitmaps.Remove(desktop, out var bmp)) bmp.Dispose();
-        if (_tilePictures.Remove(desktop, out var tile)) tile.Dispose();
-        _fullScreen[desktop] = FullScreenInFront(pixels.Width, pixels.Height);
-        var monitor = PointerMonitor().Monitor;
-        if (!_fullScreen[desktop] && monitor.Width == pixels.Width && monitor.Height == pixels.Height && TaskbarOn(monitor) is RECT bar)
+        catch
         {
-            // Under the taskbar, what is behind it: the wallpaper (else an empty bar of its colour).
-            Pixels? wall = null;
-            lock (_wallpaperPixels)
-                if (_wallpaperPixels.TryGetValue(desktop, out var w) && w.Sharp.Width == pixels.Width && w.Sharp.Height == pixels.Height) wall = w.Sharp;
-            if (wall != null) pixels.Paste(wall, bar);
-            else pixels.Fill(bar, pixels.Plain(bar));
+            pixels.Dispose();
+            throw;
         }
+        Task.Run(() =>
+        {
+            try { return Capture.EncodeJpeg(pixels); }
+            finally { pixels.Dispose(); }
+        }).ContinueWith(t => Post(() =>
+        {
+            if (t.Status != TaskStatus.RanToCompletion) return;
+            if (_snapshots.TryGetValue(desktop, out var cur) && cur.Version > ver) return;
+            _snapshots[desktop] = new CompressedSnap(t.Result, w, h, ver);
+        }));
     }
 
-    // A picture taken within two seconds of a switch can have Windows' "Desktop N" pill in it
-    // (after a switch with the keyboard, or when Lanes could not keep it away), and the copy
-    // would ride on the desktop through the next swipe. Its place is filled from the picture
-    // this desktop had before, blended in at the edges.
-    void CoverPill(Pixels fresh, Pixels old)
+    RECT PillPatchRect(MONITORINFO mi, int width, int height)
     {
-        if (Now - _lastSwitchAt > 2.3 || old.Width != fresh.Width || old.Height != fresh.Height) return;
-        var mi = PointerMonitor();
-        if (mi.Monitor.Width != fresh.Width || mi.Monitor.Height != fresh.Height) return;
         float s = _overlay.Scale, edge = 10 * s;
         var font = _gfx.Font(14 * s, FontWeight.Normal, centred: true, family: "Segoe UI Variable Text");
         float pw = Math.Max(_gfx.TextWidth(Title(_current), font) + 69 * s, 160 * s), ph = 48 * s;
         float cx = (mi.Work.Left + mi.Work.Right) / 2f - mi.Monitor.Left, bottom = mi.Work.Bottom - mi.Monitor.Top - 13 * s;
-        int l = Math.Max(0, (int)(cx - pw / 2 - edge)), r = Math.Min(fresh.Width, (int)(cx + pw / 2 + edge));
-        int t = Math.Max(0, (int)(bottom - ph - edge)), b = Math.Min(fresh.Height, (int)(bottom + edge));
+        int l = Math.Max(0, (int)(cx - pw / 2 - edge)), r = Math.Min(width, (int)(cx + pw / 2 + edge));
+        int t = Math.Max(0, (int)(bottom - ph - edge)), b = Math.Min(height, (int)(bottom + edge));
+        return new RECT(l, t, r, b);
+    }
+
+    void SavePillPatch(Guid desktop, Pixels pixels, RECT monitor)
+    {
+        if (monitor.Width != pixels.Width || monitor.Height != pixels.Height) return;
+        var mi = PointerMonitor();
+        if (mi.Monitor.Width != pixels.Width || mi.Monitor.Height != pixels.Height) return;
+        var r = PillPatchRect(mi, pixels.Width, pixels.Height);
+        if (r.Width <= 0 || r.Height <= 0) return;
+        if (_pillPatches.Remove(desktop, out var old)) old.Pixels.Dispose();
+        _pillPatches[desktop] = new PillPatch(pixels.Crop(r), r, pixels.Width, pixels.Height);
+    }
+
+    // A picture taken within two seconds of a switch can have Windows' "Desktop N" pill in it
+    // (after a switch with the keyboard, or when Lanes could not keep it away), and the copy
+    // would ride on the desktop through the next swipe. Its place is filled from the tiny patch
+    // saved from the picture this desktop had before, blended in at the edges.
+    void CoverPill(Guid desktop, Pixels fresh, RECT monitor)
+    {
+        if (Now - _lastSwitchAt > 2.3 || monitor.Width != fresh.Width || monitor.Height != fresh.Height) return;
+        if (!_pillPatches.TryGetValue(desktop, out var patch) || patch.MonW != fresh.Width || patch.MonH != fresh.Height) return;
+        float edge = 10 * _overlay.Scale;
+        var pr = patch.Rect;
+        int l = Math.Max(0, pr.Left), t = Math.Max(0, pr.Top), r = Math.Min(fresh.Width, pr.Right), b = Math.Min(fresh.Height, pr.Bottom);
+        if (r <= l || b <= t) return;
         unsafe
         {
-            byte* to = (byte*)fresh.Data, from = (byte*)old.Data;
+            byte* to = (byte*)fresh.Data, from = (byte*)patch.Pixels.Data;
+            int pw = patch.Pixels.Width;
             for (int y = t; y < b; y++)
                 for (int x = l; x < r; x++)
                 {
                     float d = Math.Min(Math.Min(x - l, r - 1 - x), Math.Min(y - t, b - 1 - y));
                     float k = Math.Clamp(d / edge, 0, 1);
-                    long i = ((long)y * fresh.Width + x) * 4;
-                    for (int c = 0; c < 4; c++) to[i + c] = (byte)(to[i + c] + (from[i + c] - to[i + c]) * k);
+                    long di = ((long)y * fresh.Width + x) * 4;
+                    long si = ((long)(y - pr.Top) * pw + (x - pr.Left)) * 4;
+                    for (int c = 0; c < 4; c++) to[di + c] = (byte)(to[di + c] + (from[si + c] - to[di + c]) * k);
                 }
         }
     }
@@ -661,9 +969,9 @@ sealed partial class Engine : IGestureSink
         var fg = GetForegroundWindow();
         // The taskbar is the active window while the overview shows it over a full-screen window
         // (see LiftTaskbar): then the window in front of the others tells.
-        if (fg != IntPtr.Zero && _overview != null && ClassName(fg) is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")
+        if (fg != IntPtr.Zero && _overview != null && IsTaskbarClass(fg))
             fg = AppWindows.OnScreen(_overlay.Monitor, _overlay.Handle).LastOrDefault()?.Handle ?? IntPtr.Zero;
-        if (fg == IntPtr.Zero || fg == _overlay.Handle || ClassName(fg) is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return false;
+        if (fg == IntPtr.Zero || fg == _overlay.Handle || IsShellClass(fg)) return false;
         var m = MonitorOf(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST)).Monitor;
         if (m.Width != width || m.Height != height) return false;
         var f = Frame(fg);
@@ -678,11 +986,7 @@ sealed partial class Engine : IGestureSink
         var area = _overlay.PickArea();
         if (area.Left == _picturesFor.Left && area.Top == _picturesFor.Top && area.Right == _picturesFor.Right && area.Bottom == _picturesFor.Bottom
             && _gfx.Width == area.Width && _gfx.Height == area.Height) return;
-        foreach (var b in _bitmaps.Values) b.Dispose();
-        foreach (var b in _tilePictures.Values) b.Dispose();
-        foreach (var (a, b) in _wallpapers.Values) { a.Dispose(); b.Dispose(); }
-        foreach (var b in _deskBitmaps.Values) b.Dispose();
-        _bitmaps.Clear(); _tilePictures.Clear(); _wallpapers.Clear(); _deskBitmaps.Clear();
+        DisposeAllGpuBitmaps();
         _picturesFor = area;
         _gfx.Attach(_overlay.Handle, area.Width, area.Height);
     }
@@ -705,7 +1009,7 @@ sealed partial class Engine : IGestureSink
     IntPtr? TaskbarWindow()
     {
         var m = _overlay.Monitor;
-        foreach (var cls in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" })
+        foreach (var cls in TaskbarClasses)
             for (IntPtr h = IntPtr.Zero; (h = FindWindowEx(IntPtr.Zero, h, cls, null)) != IntPtr.Zero;)
             {
                 var f = Frame(h);
@@ -722,18 +1026,10 @@ sealed partial class Engine : IGestureSink
         _taskbarShade.Clear();
     }
 
-    // Thin slices of the taskbar near the edge of a full-screen window lying over it, each over
-    // black and a little less faded than the last: the window's shadow on the taskbar, as far as
-    // `ShadeReach` from the edge, darkest at it (`Shade` is how dark, 0..1), light and soft. Only
-    // the taskbar takes it, so it is there while the window lies over part of the taskbar and
-    // fades within `ShadeGap` of it leaving (or before it comes): a shadow further off would lie
-    // on the taskbar alone, a dark band with nothing above it.
     readonly List<Thumbnail> _taskbarShade = new();
     static readonly float[] Shade = Enumerable.Range(0, 16).Select(i => 0.3f * MathF.Pow(1 - (i + 0.5f) / 16, 2)).ToArray();
     const float ShadeReach = 56, ShadeGap = 24;
 
-    // The taskbar where it is; `away` (0..1) slides it off the screen past its edge by as much of
-    // its height, as Windows hides it behind a full-screen window.
     void PlaceTaskbar(float opacity, float away = 0)
     {
         if (_taskbar is not { } t) return;
@@ -741,21 +1037,18 @@ sealed partial class Engine : IGestureSink
         var m = _overlay.Monitor;
         float shift = away * f.Height * (f.Top <= m.Top && f.Bottom < m.Bottom ? -1 : 1);
         t.Place(f.Left - _overlay.Area.Left, f.Top - _overlay.Area.Top + shift, f.Width, f.Height, away >= 0.999f ? 0 : opacity);
-        foreach (var slice in _taskbarShade) slice.Place(0, 0, 1, 1, 0);
+        for (int i = 0; i < _taskbarShade.Count; i++) _taskbarShade[i].Place(0, 0, 1, 1, 0);
     }
 
-    // The taskbar without the parts under full-screen windows, which lie over it as on the
-    // screen: `covers` are the spans those windows take now (along x when `horizontal`, else y).
-    // Their shadow on it grows with `depth` (0..1), how far the swipe has gone.
-    void PlaceTaskbar(bool horizontal, IEnumerable<(float From, float To)> covers, float depth)
+    void PlaceTaskbar(bool horizontal, ReadOnlySpan<(float From, float To)> covers, float depth)
     {
         if (_taskbar is not { } t) return;
         var f = Frame(t.Window);
         float x = f.Left - _overlay.Area.Left, y = f.Top - _overlay.Area.Top;
         float a0 = horizontal ? x : y, a1 = a0 + (horizontal ? f.Width : f.Height);
-        var all = covers.ToList();
-        foreach (var (c0, c1) in all)
+        for (int ci = 0; ci < covers.Length; ci++)
         {
+            var (c0, c1) = covers[ci];
             if (c1 <= a0 || c0 >= a1) continue;
             if (c0 <= a0) a0 = Math.Max(a0, c1);
             else if (c1 >= a1) a1 = Math.Min(a1, c0);
@@ -766,14 +1059,15 @@ sealed partial class Engine : IGestureSink
         if (a1 - a0 < 0.5f)
         {
             t.Place(0, 0, 1, 1, 0);
-            foreach (var slice in _taskbarShade) slice.Place(0, 0, 1, 1, 0);
+            for (int i = 0; i < _taskbarShade.Count; i++) _taskbarShade[i].Place(0, 0, 1, 1, 0);
             return;
         }
         // The nearest window edge that faces the visible part, and which way its shadow falls.
         float reach = ShadeReach * _overlay.Scale, near = ShadeGap * _overlay.Scale, edge = 0;
         int way = 0;
-        foreach (var (c0, c1) in all)
+        for (int ci = 0; ci < covers.Length; ci++)
         {
+            var (c0, c1) = covers[ci];
             if (c1 <= a0 + 0.5f && a0 - c1 < near && (way == 0 || a0 - c1 < Math.Abs(edge - (way > 0 ? a0 : a1)))) { edge = c1; way = 1; }
             else if (c0 >= a1 - 0.5f && c0 - a1 < near && (way == 0 || c0 - a1 < Math.Abs(edge - (way > 0 ? a0 : a1)))) { edge = c0; way = -1; }
         }
@@ -806,46 +1100,86 @@ sealed partial class Engine : IGestureSink
     ID2D1Bitmap1? Picture(Guid desktop)
     {
         if (_bitmaps.TryGetValue(desktop, out var b)) return b;
-        if (_snapshots.TryGetValue(desktop, out var p) && p.Width == _overlay.Monitor.Width && p.Height == _overlay.Monitor.Height)
-            return _bitmaps[desktop] = _gfx.Bitmap(p, Inner);
-        return Wallpaper(desktop)?.Sharp;
+        Pixels? decoded = TakePrewarm(desktop);
+        if (decoded == null && _snapshots.TryGetValue(desktop, out var snap)
+            && snap.Width == _overlay.Monitor.Width && snap.Height == _overlay.Monitor.Height)
+            decoded = Capture.DecodeJpeg(snap.Jpeg);
+        if (decoded != null)
+        {
+            try
+            {
+                if (decoded.Width == _overlay.Monitor.Width && decoded.Height == _overlay.Monitor.Height)
+                    return _bitmaps[desktop] = _gfx.Bitmap(decoded, Inner);
+            }
+            finally { decoded.Dispose(); }
+        }
+        return WallpaperSharp(desktop);
     }
 
     ID2D1Bitmap1? TilePicture(Guid desktop, float w, float h)
     {
         if (_tilePictures.TryGetValue(desktop, out var t) && Math.Abs(t.PixelSize.Width - (int)w) <= 1) return t;
-        t?.Dispose();
+        if (t != null) { t.Dispose(); _gfx.MarkFreed(); }
         var full = Picture(desktop);
         if (full == null) return null;
         return _tilePictures[desktop] = _gfx.Scaled(full, (int)w, (int)h, 8 * _overlay.Scale);
     }
 
-    (ID2D1Bitmap1 Sharp, ID2D1Bitmap1 Blurred)? Wallpaper(Guid desktop)
+    ID2D1Bitmap1? WallpaperBlurred(Guid desktop)
     {
-        if (_wallpapers.TryGetValue(desktop, out var w)) return w;
-        (Pixels Sharp, Pixels Blurred, string? Path) px;
-        bool ready;
-        lock (_wallpaperPixels) ready = _wallpaperPixels.TryGetValue(desktop, out px);
-        var m = _overlay.Monitor;
-        if (!ready || px.Sharp.Width != m.Width || px.Sharp.Height != m.Height) px = MakeWallpaper(desktop, m);
+        string key = KeyFor(desktop);
+        if (_wallpaperBlurredGpu.TryGetValue(key, out var b)) return b;
+        var asset = EnsureWallpaperAsset(desktop, key, _overlay.Monitor);
         var inner = Inner;
-        double k = (double)px.Blurred.Width / px.Sharp.Width;
+        double k = (double)asset.Blurred.Width / Math.Max(1, asset.Width);
         var small = new RECT((int)(inner.Left * k), (int)(inner.Top * k), (int)Math.Ceiling(inner.Right * k), (int)Math.Ceiling(inner.Bottom * k));
-        return _wallpapers[desktop] = (_gfx.Bitmap(px.Sharp, inner), _gfx.Bitmap(px.Blurred, small));
+        return _wallpaperBlurredGpu[key] = _gfx.Bitmap(asset.Blurred, small);
     }
 
-    // The wallpaper on the whole monitor, sharp and blurred.
-    (Pixels Sharp, Pixels Blurred, string? Path) MakeWallpaper(Guid desktop, RECT monitor)
+    ID2D1Bitmap1? WallpaperSharp(Guid desktop)
     {
-        string? path = Capture.WallpaperPath(desktop);
+        string key = KeyFor(desktop);
+        if (_wallpaperSharpGpu.TryGetValue(key, out var s)) return s;
+        var asset = EnsureWallpaperAsset(desktop, key, _overlay.Monitor);
+        using var px = Capture.DecodeJpeg(asset.SharpJpeg) ?? MakeWallpaperPixels(key.Length > 0 ? key : null, _overlay.Monitor);
+        return _wallpaperSharpGpu[key] = _gfx.Bitmap(px, Inner);
+    }
+
+    WallpaperAsset EnsureWallpaperAsset(Guid desktop, string key, RECT monitor)
+    {
+        lock (_wallpaperAssets)
+            if (_wallpaperAssets.TryGetValue(key, out var had) && had.Width == monitor.Width && had.Height == monitor.Height)
+                return had;
+        return MakeWallpaperAsset(key, monitor);
+    }
+
+    // Builds the deduplicated wallpaper asset (compressed sharp JPEG, tiny blurred pixels, and
+    // tiny taskbar strip — ~0.6 MB total instead of 16.6 MB per desktop).
+    WallpaperAsset MakeWallpaperAsset(string key, RECT monitor)
+    {
+        string? path = key.Length > 0 ? key : null;
         using var full = Capture.Wallpaper(path, monitor.Width, monitor.Height);
-        var px = (Capture.FromBitmap(full), Capture.Blurred(full), path);
-        lock (_wallpaperPixels)
+        using var sharp = Capture.FromBitmap(full);
+        var blurred = Capture.Blurred(full);
+        var jpeg = Capture.EncodeJpeg(sharp);
+        Pixels? strip = null;
+        RECT bar = default;
+        if (TaskbarOn(monitor) is RECT b && b.Width > 0 && b.Height > 0)
         {
-            if (_wallpaperPixels.Remove(desktop, out var old)) { Retire(old.Sharp); Retire(old.Blurred); }
-            _wallpaperPixels[desktop] = px;
+            bar = b;
+            strip = sharp.Crop(b);
         }
-        return px;
+        var asset = new WallpaperAsset(jpeg, blurred, strip, bar, monitor.Width, monitor.Height);
+        lock (_wallpaperAssets)
+        {
+            if (_wallpaperAssets.Remove(key, out var old))
+            {
+                Retire(old.Blurred);
+                if (old.TaskbarStrip != null) Retire(old.TaskbarStrip);
+            }
+            _wallpaperAssets[key] = asset;
+        }
+        return asset;
     }
 
     // Pictures of the desktops Lanes has none of (it just started), made from their windows (see
@@ -856,24 +1190,27 @@ sealed partial class Engine : IGestureSink
         if (!Ready) return;
         var monitor = _overlay.Monitor;
         var jobs = Desktops.All().Where(d => d != _current && !_snapshots.ContainsKey(d))
-            .Select(d => (Desktop: d, Windows: AppWindows.OnScreen(monitor, _overlay.Handle, d))).ToList();
+            .Select(d => (Desktop: d, Key: KeyFor(d), Windows: AppWindows.OnScreen(monitor, _overlay.Handle, d))).ToList();
         if (jobs.Count == 0) return;
         Task.Run(() =>
         {
             long t0 = Environment.TickCount64;
-            foreach (var (d, windows) in jobs)
+            foreach (var (d, key, windows) in jobs)
                 try
                 {
-                    var picture = Capture.Composed(WallpaperPixels(d, monitor), windows, monitor);
+                    using var wall = WallpaperPixels(d, key, monitor);
+                    using var picture = Capture.Composed(wall, windows, monitor);
+                    var jpeg = Capture.EncodeJpeg(picture);
+                    int pw = picture.Width, ph = picture.Height;
                     var front = windows.Count > 0 ? windows[^1] : null;
                     bool full = front != null && front.Frame.Left <= monitor.Left && front.Frame.Top <= monitor.Top
                         && front.Frame.Right >= monitor.Right && front.Frame.Bottom >= monitor.Bottom;
                     Post(() =>
                     {
-                        if (_snapshots.ContainsKey(d)) { picture.Dispose(); return; }
-                        _snapshots[d] = picture;
-                        if (_bitmaps.Remove(d, out var bmp)) bmp.Dispose();
-                        if (_tilePictures.Remove(d, out var tile)) tile.Dispose();
+                        if (_snapshots.ContainsKey(d)) return;
+                        _snapshots[d] = new CompressedSnap(jpeg, pw, ph, ++_snapVersion);
+                        if (_bitmaps.Remove(d, out var bmp)) DisposeGpu(bmp);
+                        if (_tilePictures.Remove(d, out var tile)) { tile.Dispose(); _gfx.MarkFreed(); }
                         _fullScreen[d] = full;
                         Repicture(d);
                     });
@@ -883,38 +1220,110 @@ sealed partial class Engine : IGestureSink
         });
     }
 
-    // Makes the wallpapers ahead of time, and again for a desktop whose picture file changed
-    // (you picked another, or Windows gave a new desktop its own a moment after it was made).
+    // Makes the wallpapers ahead of time (deduplicated by path), and again for a desktop whose
+    // picture file changed.
     void PrepareWallpapers()
     {
         if (!Ready) return;
         var all = Desktops.All();
         var monitor = _overlay.Monitor;
+        var prevKeys = new Dictionary<Guid, string>(_wallpaperKey);
         Task.Run(() =>
         {
+            var built = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var d in all)
                 try
                 {
-                    (Pixels Sharp, Pixels Blurred, string? Path) had;
-                    bool have;
-                    lock (_wallpaperPixels) have = _wallpaperPixels.TryGetValue(d, out had);
-                    if (have && had.Path == Capture.WallpaperPath(d)) continue;
-                    MakeWallpaper(d, monitor);
-                    if (have) Post(() => WallpaperChanged(d));
+                    string key = Capture.WallpaperPath(d) ?? "";
+                    bool hadKey = prevKeys.TryGetValue(d, out var oldKey);
+                    bool keyChanged = hadKey && !string.Equals(oldKey, key, StringComparison.OrdinalIgnoreCase);
+                    bool assetReady;
+                    lock (_wallpaperAssets)
+                        assetReady = _wallpaperAssets.TryGetValue(key, out var a) && a.Width == monitor.Width && a.Height == monitor.Height;
+                    if (!assetReady && built.Add(key)) MakeWallpaperAsset(key, monitor);
+                    if (!hadKey || keyChanged) Post(() => WallpaperChanged(d, key, keyChanged));
                 }
                 catch (Exception e) { Log.Write($"wallpaper: {e.Message}"); }
         });
     }
 
-    void WallpaperChanged(Guid desktop)
+    void WallpaperChanged(Guid desktop, string key, bool changed)
     {
+        _wallpaperKey[desktop] = key;
+        if (!changed) return;
         Log.Write($"wallpaper of desktop {Desktops.IndexOf(desktop) + 1} changed");
-        if (_wallpapers.Remove(desktop, out var w)) { w.Sharp.Dispose(); w.Blurred.Dispose(); }
-        if (_deskPixels.Remove(desktop, out var desk)) desk.Pixels.Dispose();
-        if (_deskBitmaps.Remove(desktop, out var db)) db.Dispose();
-        if (!_snapshots.ContainsKey(desktop) && _tilePictures.Remove(desktop, out var t)) t.Dispose();
+        if (_wallpaperSharpGpu.Remove(key, out var sg)) DisposeGpu(sg);
+        if (_wallpaperBlurredGpu.Remove(key, out var bg)) { bg.Dispose(); _gfx.MarkFreed(); }
+        if (!_snapshots.ContainsKey(desktop) && _tilePictures.Remove(desktop, out var t)) { t.Dispose(); _gfx.MarkFreed(); }
+        PruneUnusedWallpaperAssets();
         _redraw = true;
     }
+
+    // ---------- pre-warm neighbor JPEG decodes on touch / Win+Ctrl ----------
+
+    void PrewarmNeighbors()
+    {
+        var mon = _overlay.Monitor;
+        foreach (var d in PictureRetention.HotDesktops(_lanes, _current))
+        {
+            if (d == _current || _bitmaps.ContainsKey(d) || _prewarm.ContainsKey(d)) continue;
+            if (_snapshots.TryGetValue(d, out var snap) && snap.Width == mon.Width && snap.Height == mon.Height)
+            {
+                var bytes = snap.Jpeg;
+                _prewarm[d] = Task.Run(() => Capture.DecodeJpeg(bytes));
+            }
+        }
+        string dk = KeyFor(_current);
+        if (!_deskBitmaps.ContainsKey(dk) && (_prewarmDesk == null || _prewarmDesk.Value.Key != dk)
+            && _deskAssets.TryGetValue(dk, out var da) && da.Width == mon.Width && da.Height == mon.Height)
+        {
+            if (_prewarmDesk is { } old) DisposePixelsTask(old.Task);
+            var bytes = da.Jpeg;
+            _prewarmDesk = (dk, Task.Run(() => Capture.DecodeJpeg(bytes)));
+        }
+    }
+
+    Pixels? TakePrewarm(Guid desktop)
+    {
+        if (!_prewarm.Remove(desktop, out var task)) return null;
+        try
+        {
+            if (task.Wait(80)) return task.Result;
+        }
+        catch { }
+        DisposePixelsTask(task);
+        return null;
+    }
+
+    Pixels? TakePrewarmDesk(string key)
+    {
+        if (_prewarmDesk is not { } pd || !string.Equals(pd.Key, key, StringComparison.OrdinalIgnoreCase)) return null;
+        _prewarmDesk = null;
+        try
+        {
+            if (pd.Task.Wait(80)) return pd.Task.Result;
+        }
+        catch { }
+        DisposePixelsTask(pd.Task);
+        return null;
+    }
+
+    void DiscardPrewarm()
+    {
+        if (_prewarm.Count > 0)
+        {
+            foreach (var t in _prewarm.Values) DisposePixelsTask(t);
+            _prewarm.Clear();
+        }
+        if (_prewarmDesk is { } pd)
+        {
+            _prewarmDesk = null;
+            DisposePixelsTask(pd.Task);
+        }
+    }
+
+    static void DisposePixelsTask(Task<Pixels?> task) =>
+        task.ContinueWith(x => { if (x.Status == TaskStatus.RanToCompletion) x.Result?.Dispose(); });
 
     // ---------- touchpad ----------
 
@@ -943,9 +1352,18 @@ sealed partial class Engine : IGestureSink
     // A synthetic report, for the demo run on machines without a touchpad.
     public void Feed(TouchFrame frame) => Post(() => OnFrame((IntPtr)1, frame with { Time = Environment.TickCount64 }));
 
+    bool EnsureGfx()
+    {
+        if (_gfx != null && !_gfx.DeviceLost) return true;
+        RecoverGfx();
+        return _gfx != null && !_gfx.DeviceLost;
+    }
+
     public void Begin(GestureKind kind, Axis axis)
     {
+        MarkActive();
         _ignoring = false;
+        if (!EnsureGfx()) { _ignoring = true; return; }
         if (kind == GestureKind.Scroll)
         {
             if (!BeginRowScroll(axis)) _ignoring = true;
@@ -990,7 +1408,9 @@ sealed partial class Engine : IGestureSink
     // A picture of the screen taken in the background, for a gesture that may start soon.
     void StartTouchCapture()
     {
+        MarkActive();
         DiscardTouchCapture();
+        PrewarmNeighbors();
         var monitor = PointerMonitor().Monitor;
         var own = _overlay.Handle;
         _touchCaptureOf = _current;
@@ -1046,17 +1466,16 @@ sealed partial class Engine : IGestureSink
 
     void OpenOverview()
     {
-        if (!Ready || _overview != null || _switch != null) return;
+        if (!Ready || _overview != null || _switch != null || !EnsureGfx()) return;
+        MarkActive();
         _touchCaptureOf = _current;
         BeginOverview();
         _overview!.Tracking = false;
         SettleOverview(1, 0);
     }
 
-    // The overview key: opens it, or closes it when it is open.
     // Win+Ctrl+arrow (see WinTab): the desktop beside you that way, in your lane or in the lane
-    // above or below, as a swipe that goes all the way by itself (where there is none, the
-    // picture gives a little); in the overview, which stays open, as four fingers there.
+    // above or below, as a swipe that goes all the way by itself.
     public void KeySwitch(Direction way) => Post(() => KeyStep(way));
 
     // Win and Ctrl are both down: a picture of the screen for the switch an arrow may start.
@@ -1067,7 +1486,8 @@ sealed partial class Engine : IGestureSink
 
     void KeyStep(Direction way)
     {
-        if (!Ready || Touching) return;
+        if (!Ready || Touching || !EnsureGfx()) return;
+        MarkActive();
         var axis = way is Direction.Left or Direction.Right ? Axis.Horizontal : Axis.Vertical;
         bool next = way is Direction.Right or Direction.Down;
         Outcome outcome;
@@ -1114,7 +1534,7 @@ sealed partial class Engine : IGestureSink
         Log.Write($"screenshot {path}");
     });
 
-    public void Snapshot() => Post(() => { _lastSnapshot = 0; _current = Desktops.Current; Idle(); });
+    public void Snapshot() => Post(() => { MarkActive(); _lastSnapshot = 0; _current = Desktops.Current; Idle(forceSnapshot: true); });
 
     // Runs on the engine thread and hands back the result.
     public Task<T> Ask<T>(Func<T> f)
@@ -1142,6 +1562,9 @@ sealed partial class Engine : IGestureSink
 
     public string LanesText() => string.Join(" | ", _lanes.Lanes.Select(l => l.Desktops.Count)) + " desktops";
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool UnhookWinEvent(IntPtr hook);
+
     sealed class MessageWindow : NativeWindow
     {
         readonly Engine _e;
@@ -1158,15 +1581,26 @@ sealed partial class Engine : IGestureSink
             {
                 case WM_INPUT:
                     try { _e._touchpad.OnInput(m.LParam); }
-                    catch (Exception ex) { Log.Write($"input: {ex.Message}"); }
+                    catch (Exception ex)
+                    {
+                        Log.Write($"input: {ex.Message}");
+                        if (Gfx.IsDeviceLost(ex)) _e.RecoverGfx();
+                    }
                     break;
                 case WM_COMMAND_QUEUED:
                     while (_e._commands.TryDequeue(out var a))
                         try { a(); }
-                        catch (Exception ex) { Log.Write($"command: {ex}"); }
+                        catch (Exception ex)
+                        {
+                            Log.Write($"command: {ex}");
+                            if (Gfx.IsDeviceLost(ex)) _e.RecoverGfx();
+                        }
                     break;
                 case WM_DESKTOP_CHANGED:
                     _e.OnDesktopChanged();
+                    break;
+                case WM_DISPLAYCHANGE:
+                    if (_e._gfx == null || _e._gfx.Software || _e._gfx.DeviceLost) _e.RecoverGfx();
                     break;
             }
             base.WndProc(ref m);

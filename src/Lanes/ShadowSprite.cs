@@ -89,17 +89,16 @@ sealed class ShadowSprite : NativeWindow, IDisposable
     // across and the row edges down. `size` scales the shadow (a window made smaller than in the
     // spread); `lift` (0..2) spreads it wider and further down. The window's own edges stay
     // where the pieces leave the shadow out (under the window), so none shows between them.
-    public (float[] Across, float[] Down) Round(Box b, double lift, double size)
+    public void WriteRound(Box b, double lift, double size, Span<float> across, Span<float> down)
     {
         float k = (float)Math.Clamp(size, 0.15, 1), l = (float)lift;
         float top = k * (1 + 0.1f * l), side = k * (1 + 0.3f * l), bottom = k * (1 + 0.6f * l);
         float x = (float)b.X, y = (float)b.Y, w = (float)b.W, h = (float)b.H;
-        float[] across = { x - _side * side, x + _in * side, x + w - _in * side, x + w + _side * side };
-        float[] down = { y - _over * top, y + _inTop * top, y + h - _inBottom * bottom, y + h + _below * bottom };
+        across[0] = x - _side * side; across[1] = x + _in * side; across[2] = x + w - _in * side; across[3] = x + w + _side * side;
+        down[0] = y - _over * top; down[1] = y + _inTop * top; down[2] = y + h - _inBottom * bottom; down[3] = y + h + _below * bottom;
         // A window too small for both corners squeezes them.
         if (across[1] > across[2]) across[1] = across[2] = x + w / 2;
         if (down[1] > down[2]) down[1] = down[2] = y + h * _inTop / (_inTop + _inBottom);
-        return (across, down);
     }
 
     public void Dispose() => DestroyHandle();
@@ -123,7 +122,9 @@ sealed class ShadowPictures : IDisposable
     // the pointer, 2 picked up: wider, further down and darker. Above `clipTop` it is left out.
     public void Place(Box b, double lift, float opacity, double size = 1, float clipTop = float.NegativeInfinity)
     {
-        var (across, down) = _sprite.Round(b, lift, size);
+        Span<float> across = stackalloc float[4];
+        Span<float> down = stackalloc float[4];
+        _sprite.WriteRound(b, lift, size, across, down);
         float alpha = opacity * (1 + 0.4f * (float)Math.Min(lift, 1.5)) / ShadowSprite.Strength;
         int k = 0;
         for (int j = 0; j < 3; j++)

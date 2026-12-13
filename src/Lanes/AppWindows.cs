@@ -16,8 +16,7 @@ static class AppWindows
     [DllImport("user32.dll")] static extern IntPtr GetClassLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, uint flags, uint timeout, out IntPtr result);
 
-    static readonly HashSet<string> ShellClasses = new() { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow", "XamlExplorerHostIslandWindow" };
-    static readonly ConcurrentDictionary<uint, string> AppNames = new();
+    static readonly ConcurrentDictionary<(uint Pid, long Created), string> AppNames = new();
 
     // The windows you see on the current desktop on this monitor area, back to front; or, with
     // `desktop`, the windows that are on that other desktop (Windows keeps them cloaked, but
@@ -86,7 +85,7 @@ static class AppWindows
         // A window that never takes focus is something over the apps (a dictation pill, an
         // on-screen keyboard), not one of them.
         if ((ex & WS_EX_NOACTIVATE) != 0) return false;
-        return !ShellClasses.Contains(ClassName(h)) && GetWindowTextLength(h) > 0;
+        return GetWindowTextLength(h) > 0 && !IsShellClass(h);
     }
 
     // An app's windows on every desktop, minimized ones too, back to front: the ones its
@@ -134,21 +133,26 @@ static class AppWindows
     public static string AppName(IntPtr hwnd)
     {
         GetWindowThreadProcessId(hwnd, out uint pid);
-        if (AppNames.TryGetValue(pid, out var name)) return name.Length > 0 ? name : WindowText(hwnd);
+        var (path, created) = QueryProcessInfo(pid);
+        var key = (pid, created);
+        if (AppNames.TryGetValue(key, out var name)) return name.Length > 0 ? name : WindowText(hwnd);
+        if (AppNames.Count > 256) AppNames.Clear();
         name = "";
         try
         {
-            using var p = Process.GetProcessById((int)pid);
-            string? path = p.MainModule?.FileName;
             if (path != null && !Path.GetFileNameWithoutExtension(path).Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
             {
                 var info = FileVersionInfo.GetVersionInfo(path);
                 name = !string.IsNullOrWhiteSpace(info.FileDescription) ? info.FileDescription! : Path.GetFileNameWithoutExtension(path);
             }
-            else if (path == null) name = p.ProcessName;
+            else if (path == null)
+            {
+                using var p = Process.GetProcessById((int)pid);
+                name = p.ProcessName;
+            }
         }
         catch { }
-        AppNames[pid] = name;
+        AppNames[key] = name;
         return name.Length > 0 ? name : WindowText(hwnd);
     }
 

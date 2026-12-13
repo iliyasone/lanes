@@ -9,22 +9,98 @@ namespace Lanes;
 
 static class Capture
 {
+    static readonly ImageCodecInfo? JpegCodec = ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => c.MimeType == "image/jpeg");
+
+    // Reusable GDI DIB section for Screen() so repeated captures avoid 8 MB VirtualAlloc page faults;
+    // released during idle trim so it holds 0 bytes while idle.
+    static readonly object DibLock = new();
+    static IntPtr _dibDc, _dib, _dibOld, _dibBits;
+    static int _dibW, _dibH;
+
+    public static void ReleaseScratch()
+    {
+        lock (DibLock) FreeDib();
+    }
+
+    static void FreeDib()
+    {
+        if (_dibDc != IntPtr.Zero)
+        {
+            if (_dibOld != IntPtr.Zero) { SelectObject(_dibDc, _dibOld); _dibOld = IntPtr.Zero; }
+            if (_dib != IntPtr.Zero) { DeleteObject(_dib); _dib = IntPtr.Zero; }
+            DeleteDC(_dibDc);
+            _dibDc = IntPtr.Zero;
+        }
+        _dibBits = IntPtr.Zero;
+        _dibW = _dibH = 0;
+    }
+
     // What is on the screen in this rectangle now. Lanes' own overlay is excluded from capture,
     // so this is always the desktop underneath.
     public static Pixels Screen(RECT area)
     {
-        var p = new Pixels(area.Width, area.Height);
-        IntPtr screen = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(screen);
-        var bi = new BITMAPINFOHEADER { Size = Marshal.SizeOf<BITMAPINFOHEADER>(), Width = area.Width, Height = -area.Height, Planes = 1, BitCount = 32 };
-        IntPtr dib = CreateDIBSection(mem, ref bi, 0, out IntPtr bits, IntPtr.Zero, 0);
-        IntPtr old = SelectObject(mem, dib);
-        BitBlt(mem, 0, 0, area.Width, area.Height, screen, area.Left, area.Top, SRCCOPY);
-        unsafe { Buffer.MemoryCopy((void*)bits, (void*)p.Data, (long)area.Width * area.Height * 4, (long)area.Width * area.Height * 4); }
-        SelectObject(mem, old);
-        DeleteObject(dib);
-        DeleteDC(mem);
-        ReleaseDC(IntPtr.Zero, screen);
+        int w = Math.Max(1, area.Width), h = Math.Max(1, area.Height);
+        var p = new Pixels(w, h);
+        lock (DibLock)
+        {
+            IntPtr screen = GetDC(IntPtr.Zero);
+            try
+            {
+                if (_dib == IntPtr.Zero || _dibW != w || _dibH != h)
+                {
+                    FreeDib();
+                    _dibDc = CreateCompatibleDC(screen);
+                    if (_dibDc != IntPtr.Zero)
+                    {
+                        var bi = new BITMAPINFOHEADER { Size = Marshal.SizeOf<BITMAPINFOHEADER>(), Width = w, Height = -h, Planes = 1, BitCount = 32 };
+                        _dib = CreateDIBSection(_dibDc, ref bi, 0, out _dibBits, IntPtr.Zero, 0);
+                        if (_dib != IntPtr.Zero && _dibBits != IntPtr.Zero)
+                        {
+                            _dibOld = SelectObject(_dibDc, _dib);
+                            _dibW = w; _dibH = h;
+                        }
+                        else FreeDib();
+                    }
+                }
+                if (_dib != IntPtr.Zero && _dibBits != IntPtr.Zero)
+                {
+                    BitBlt(_dibDc, 0, 0, w, h, screen, area.Left, area.Top, SRCCOPY);
+                    unsafe { Buffer.MemoryCopy((void*)_dibBits, (void*)p.Data, (long)w * h * 4, (long)w * h * 4); }
+                }
+            }
+            finally { ReleaseDC(IntPtr.Zero, screen); }
+        }
         return p;
+    }
+
+    // Compresses a full-screen snapshot to ~150 KB JPEG instead of keeping 8.3 MB raw BGRA in RAM.
+    public static byte[] EncodeJpeg(Pixels p, long quality = 92)
+    {
+        using var bmp = new Bitmap(p.Width, p.Height, p.Width * 4, PixelFormat.Format32bppRgb, p.Data);
+        using var ms = new MemoryStream(128 * 1024);
+        if (JpegCodec != null)
+        {
+            using var ep = new EncoderParameters(1);
+            using var param = new EncoderParameter(Encoder.Quality, quality);
+            ep.Param[0] = param;
+            bmp.Save(ms, JpegCodec, ep);
+        }
+        else bmp.Save(ms, ImageFormat.Jpeg);
+        return ms.ToArray();
+    }
+
+    public static Pixels? DecodeJpeg(byte[] jpeg)
+    {
+        try
+        {
+            using var ms = new MemoryStream(jpeg, writable: false);
+            using var img = Image.FromStream(ms, useEmbeddedColorManagement: false, validateImageData: false);
+            using var bmp = img is Bitmap b && b.PixelFormat == PixelFormat.Format32bppPArgb
+                ? b
+                : new Bitmap(img);
+            return FromBitmap(bmp);
+        }
+        catch { return null; }
     }
 
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
@@ -55,7 +131,7 @@ static class Capture
         var bi = new BITMAPINFOHEADER { Size = Marshal.SizeOf<BITMAPINFOHEADER>(), Width = wr.Width, Height = -wr.Height, Planes = 1, BitCount = 32 };
         IntPtr dib = CreateDIBSection(mem, ref bi, 0, out IntPtr bits, IntPtr.Zero, 0);
         Pixels? p = null;
-        if (dib != IntPtr.Zero)
+        if (dib != IntPtr.Zero && bits != IntPtr.Zero)
         {
             IntPtr old = SelectObject(mem, dib);
             if (PrintWindow(shell, mem, 2 /* PW_RENDERFULLCONTENT */))
@@ -82,6 +158,7 @@ static class Capture
     // Draws these windows over `p` (a picture of `monitor`), back to front.
     public static void DrawWindows(Pixels p, IReadOnlyList<AppWindow> windows, RECT monitor)
     {
+        if (windows.Count == 0) return;
         int mw = monitor.Width;
         IntPtr screen = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(screen);
         foreach (var w in windows)
@@ -89,7 +166,7 @@ static class Capture
             if (IsHungAppWindow(w.Handle) || !GetWindowRect(w.Handle, out var wr) || wr.Width <= 0 || wr.Height <= 0) continue;
             var bi = new BITMAPINFOHEADER { Size = Marshal.SizeOf<BITMAPINFOHEADER>(), Width = wr.Width, Height = -wr.Height, Planes = 1, BitCount = 32 };
             IntPtr dib = CreateDIBSection(mem, ref bi, 0, out IntPtr bits, IntPtr.Zero, 0);
-            if (dib == IntPtr.Zero) continue;
+            if (dib == IntPtr.Zero || bits == IntPtr.Zero) continue;
             IntPtr old = SelectObject(mem, dib);
             if (PrintWindow(w.Handle, mem, 2 /* PW_RENDERFULLCONTENT */))
             {
@@ -148,9 +225,12 @@ static class Capture
             // A window marked topmost that its program has put under ordinary windows (Ciao's
             // overlay after Ciao restarts) is not kept: the overlay would go under them with it.
             if (pastTopmost) return true;
+            // Built-in Windows shell topmost windows never handle Lanes.ScreenPicture; skipping them
+            // avoids synchronous cross-process SendMessageTimeout stalls on every capture.
+            if (IsBuiltInTopmostClass(h)) return true;
             var f = Frame(h);
             if (f.Right <= area.Left || f.Left >= area.Right || f.Bottom <= area.Top || f.Top >= area.Bottom) return true;
-            SendMessageTimeout(h, ScreenPictureMessage, (IntPtr)1, IntPtr.Zero, 0x2 /* SMTO_ABORTIFHUNG */, 50, out _);
+            SendMessageTimeout(h, ScreenPictureMessage, (IntPtr)1, IntPtr.Zero, 0x2 /* SMTO_ABORTIFHUNG */, 15, out _);
             asked.Add(h);
             // Front to back, so the last one found is the lowest.
             if (GetWindowDisplayAffinity(h, out uint a) && a == WDA_EXCLUDEFROMCAPTURE) lowest = h;

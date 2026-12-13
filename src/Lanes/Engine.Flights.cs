@@ -127,7 +127,7 @@ sealed partial class Engine
             // Once Windows is there: on the thread that switched.
             Switches.Add(() => AppWindows.Activate(window));
             _pillX = _pillAside = null;
-            LingerPill(p => DrawPill(p, desk, null, 0, 0, 1), Now);
+            LingerPill((span, p) => DrawPill(span, p, desk, null, 0, 0, 1), Now);
             Log.Write($"brought a window on desktop {Desktops.IndexOf(desk) + 1}: went there");
             return;
         }
@@ -157,7 +157,7 @@ sealed partial class Engine
             else BringNow(windows[0]);
             return;
         }
-        if (windows.Count == 0) return;
+        if (windows.Count == 0 || !EnsureGfx()) return;
         _touchCaptureOf = _current;
         BeginOverview(app, windows);
         _overview!.Tracking = false;

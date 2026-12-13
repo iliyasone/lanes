@@ -721,8 +721,9 @@ sealed partial class Engine
         {
             foreach (var t in o.Strip.Tiles)
                 o.TileShown[Key(t)] = Toward(o.TileShown.TryGetValue(Key(t), out var b) ? b : t.Rect, t.Rect, k, ref moving);
-            foreach (var (key, want) in new[] { (ColumnKey, o.Strip.Column), (BandKey, Band(o.Strip)) })
-                o.TileShown[key] = Toward(o.TileShown.TryGetValue(key, out var b) ? b : want, want, k, ref moving);
+            o.TileShown[ColumnKey] = Toward(o.TileShown.TryGetValue(ColumnKey, out var cb) ? cb : o.Strip.Column, o.Strip.Column, k, ref moving);
+            var bandWant = Band(o.Strip);
+            o.TileShown[BandKey] = Toward(o.TileShown.TryGetValue(BandKey, out var bb) ? bb : bandWant, bandWant, k, ref moving);
             if (o.Going is Guid g && o.RingShown is { } ring && o.Strip.Tiles.FirstOrDefault(t => t.Desktop == g && t.Kind == TileKind.Desktop) is { } goal)
                 o.RingShown = Toward(ring, goal.Rect, k, ref moving);
         }
@@ -770,13 +771,19 @@ sealed partial class Engine
     // fast it swings, `zeta` how soon it stops (1: no bounce). False once it is there.
     static bool Pull(ref Box at, ref Box v, Box to, double dt, double omega, double zeta)
     {
-        double[] x = { at.X, at.Y, at.W, at.H }, s = { v.X, v.Y, v.W, v.H }, goal = { to.X, to.Y, to.W, to.H };
+        Span<double> x = stackalloc double[4];
+        x[0] = at.X; x[1] = at.Y; x[2] = at.W; x[3] = at.H;
+        Span<double> s = stackalloc double[4];
+        s[0] = v.X; s[1] = v.Y; s[2] = v.W; s[3] = v.H;
+        Span<double> goal = stackalloc double[4];
+        goal[0] = to.X; goal[1] = to.Y; goal[2] = to.W; goal[3] = to.H;
         int n = Math.Max(1, (int)Math.Ceiling(dt * 240));
         double h = dt / n;
+        double oo = -omega * omega, dz = -2 * zeta * omega;
         for (int step = 0; step < n; step++)
             for (int c = 0; c < 4; c++)
             {
-                s[c] += (-omega * omega * (x[c] - goal[c]) - 2 * zeta * omega * s[c]) * h;
+                s[c] += (oo * (x[c] - goal[c]) + dz * s[c]) * h;
                 x[c] += s[c] * h;
             }
         bool there = true;
@@ -855,7 +862,7 @@ sealed partial class Engine
         // Lanes' pill, as after a swipe, shows where you are now.
         var target = z.Target;
         _pillX = _pillAside = null;
-        LingerPill(p => DrawPill(p, target, null, 0, 0, 1), z.SwitchedAt);
+        LingerPill((span, p) => DrawPill(span, p, target, null, 0, 0, 1), z.SwitchedAt);
         CloseOverviewNow();
     }
 
@@ -903,8 +910,9 @@ sealed partial class Engine
         return Task.Run(async () =>
         {
             for (int i = 0; i < 10 && Capture.OwnWallpaperPath(desktop) == null; i++) await Task.Delay(50);
-            MakeWallpaper(desktop, monitor);
-            Post(() => WallpaperChanged(desktop));
+            string key = Capture.WallpaperPath(desktop) ?? "";
+            EnsureWallpaperAsset(desktop, key, monitor);
+            Post(() => WallpaperChanged(desktop, key, true));
         });
     }
 
@@ -1362,19 +1370,22 @@ sealed partial class Engine
     // title bar, which in the overview is only a picture: minimize, full screen (or back from it,
     // as the green button on a Mac), close. Drawn above the window: Lanes cannot draw over a
     // window's live picture.
-    Box[] WindowButtons(Box b)
+    void WriteWindowButtons(Box b, Span<Box> dest)
     {
         float s = _overlay.Scale;
         double d = 28 * s, gap = 8 * s, y = b.Y - d - 8 * s;
-        return new[] { new Box(b.Right - 3 * d - 2 * gap, y, d, d), new Box(b.Right - 2 * d - gap, y, d, d), new Box(b.Right - d, y, d, d) };
+        dest[0] = new Box(b.Right - 3 * d - 2 * gap, y, d, d);
+        dest[1] = new Box(b.Right - 2 * d - gap, y, d, d);
+        dest[2] = new Box(b.Right - d, y, d, d);
     }
 
     int ButtonAt(OverviewState o, int window, int x, int y)
     {
         if (o.App != null || window >= o.Page.Shown.Count) return -1;
-        var buttons = WindowButtons(o.Page.Shown[window]);
+        Span<Box> buttons = stackalloc Box[3];
+        WriteWindowButtons(o.Page.Shown[window], buttons);
         double m = 3 * _overlay.Scale;
-        for (int k = 0; k < buttons.Length; k++)
+        for (int k = 0; k < 3; k++)
             if (Inside(new Box(buttons[k].X - m, buttons[k].Y - m, buttons[k].W + 2 * m, buttons[k].H + 2 * m), x, y)) return k;
         return -1;
     }
@@ -1384,7 +1395,9 @@ sealed partial class Engine
     {
         if (o.App != null || window >= o.Page.Shown.Count) return false;
         var b = o.Page.Shown[window];
-        var first = WindowButtons(b)[0];
+        Span<Box> buttons = stackalloc Box[3];
+        WriteWindowButtons(b, buttons);
+        var first = buttons[0];
         double m = 6 * _overlay.Scale;
         return x >= first.X - m && x < b.Right + m && y >= first.Y - m && y < b.Y + 1;
     }
@@ -1474,8 +1487,9 @@ sealed partial class Engine
         if (alpha < 0.01f) return;
         // The window they belong to, outlined (just outside it: its picture covers what is under it).
         g.RoundRectOutline((float)b.X - 2 * s, (float)b.Y - 2 * s, (float)b.W + 4 * s, (float)b.H + 4 * s, 4 * s, A(0xE6FFFFFFu, alpha), 2 * s);
-        var buttons = WindowButtons(b);
-        for (int k = 0; k < buttons.Length; k++)
+        Span<Box> buttons = stackalloc Box[3];
+        WriteWindowButtons(b, buttons);
+        for (int k = 0; k < 3; k++)
         {
             float x = (float)buttons[k].X, y = (float)buttons[k].Y, d = (float)buttons[k].W, r = d / 2, cx = x + r, cy = y + r, arm = (k == 1 ? 6 : 5) * s;
             uint fill = k == under ? (k == 2 ? 0xFFE81123u : 0x66FFFFFFu) : 0x38FFFFFFu;
@@ -1489,8 +1503,9 @@ sealed partial class Engine
             {
                 // Full screen: four corners, pointing out; back from it, pointing in.
                 float l = 4 * s, c = full ? arm - l + 1 * s : arm, way = full ? -1 : 1;
-                foreach (var (dx, dy) in new[] { (-1, -1), (1, -1), (-1, 1), (1, 1) })
+                for (int corner = 0; corner < 4; corner++)
                 {
+                    int dx = (corner & 1) == 0 ? -1 : 1, dy = (corner & 2) == 0 ? -1 : 1;
                     float x0 = cx + dx * c, y0 = cy + dy * c;
                     g.Line(x0, y0, x0 - dx * way * l, y0, ink, t);
                     g.Line(x0, y0, x0, y0 - dy * way * l, ink, t);
@@ -1720,7 +1735,9 @@ sealed partial class Engine
         var list = new List<Rectangle>();
         if (_overview is not { Idle: true, Hover: >= 0 } o || o.Hover >= o.Page.Shown.Count) return list;
         var area = _overlay.Area;
-        foreach (var b in WindowButtons(o.Page.Shown[o.Hover])) list.Add(new Rectangle(area.Left + (int)b.X, area.Top + (int)b.Y, (int)b.W, (int)b.H));
+        Span<Box> buttons = stackalloc Box[3];
+        WriteWindowButtons(o.Page.Shown[o.Hover], buttons);
+        for (int k = 0; k < 3; k++) list.Add(new Rectangle(area.Left + (int)buttons[k].X, area.Top + (int)buttons[k].Y, (int)buttons[k].W, (int)buttons[k].H));
         return list;
     });
 
@@ -1779,8 +1796,8 @@ sealed partial class Engine
         if (a > 0.002f && band > 0)
         {
             g.Clip(0, 0, g.Width, band);
-            if (Wallpaper(page.Desktop) is var (_, blurred)) g.Image(blurred, (float)ox, (float)oy, g.Width, g.Height, a);
-            if (toward is Guid tb && Wallpaper(tb) is var (_, theirsBlurred)) g.Image(theirsBlurred, px, py, g.Width, g.Height, a);
+            if (WallpaperBlurred(page.Desktop) is { } blurred) g.Image(blurred, (float)ox, (float)oy, g.Width, g.Height, a);
+            if (toward is Guid tb && WallpaperBlurred(tb) is { } theirsBlurred) g.Image(theirsBlurred, px, py, g.Width, g.Height, a);
             g.Rect(0, 0, g.Width, band, A(0xFF000000, 0.3f * a));
             g.Unclip();
             g.Rect(0, band - 1, g.Width, 1, A(0x1FFFFFFF, a));
@@ -1810,8 +1827,8 @@ sealed partial class Engine
             page.Shadows[i].Place(b, page.Lift[i], sa * wa, 1, clip);
             page.Thumbs[i].Place((float)b.X, (float)b.Y, (float)b.W, (float)b.H, keep * wa, clip);
         }
-        foreach (var unused in new[] { sw?.PreviousPage, sw?.NextPage })
-            if (unused != null && unused != other) unused.Hide();
+        if (sw?.PreviousPage != null && sw.PreviousPage != other) sw.PreviousPage.Hide();
+        if (sw?.NextPage != null && sw.NextPage != other) sw.NextPage.Hide();
         if (other != null)
         {
             for (int i = 0; i < other.Thumbs.Count; i++)

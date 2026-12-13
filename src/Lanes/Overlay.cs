@@ -172,9 +172,11 @@ sealed class Overlay : NativeWindow
 // The lane map after a switch: a small see-through window that stays over the desktop as long as
 // Windows' own "Desktop N" pill does, then fades with it. Clicks go through it, and Lanes' screen
 // pictures leave it out. Like the overlay, it stays shown on every desktop and is cloaked when unused.
-sealed class MapWindow : NativeWindow
+sealed class MapWindow : NativeWindow, IDisposable
 {
     public bool Shown { get; private set; }
+    IntPtr _mem, _dib, _old, _bits;
+    int _w, _h;
 
     public MapWindow()
     {
@@ -197,26 +199,63 @@ sealed class MapWindow : NativeWindow
         DwmSetWindowAttribute(Handle, 13 /* DWMWA_CLOAK */, ref v, 4);
     }
 
-    // Shows these premultiplied pixels with their top-left corner at (x, y) on the screen.
-    public void Show(Pixels p, int x, int y)
+    bool EnsureBuffer(IntPtr screen, int w, int h)
     {
-        IntPtr screen = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(screen);
-        var bi = new BITMAPINFOHEADER { Size = Marshal.SizeOf<BITMAPINFOHEADER>(), Width = p.Width, Height = -p.Height, Planes = 1, BitCount = 32 };
-        IntPtr dib = CreateDIBSection(mem, ref bi, 0, out IntPtr bits, IntPtr.Zero, 0);
-        unsafe { Buffer.MemoryCopy((void*)p.Data, (void*)bits, (long)p.Width * p.Height * 4, (long)p.Width * p.Height * 4); }
-        IntPtr old = SelectObject(mem, dib);
-        var at = new POINT { X = x, Y = y };
-        var size = new SIZE { Cx = p.Width, Cy = p.Height };
-        var from = new POINT();
-        var blend = new BLENDFUNCTION { SourceConstantAlpha = 255, AlphaFormat = 1 /* AC_SRC_ALPHA */ };
-        UpdateLayeredWindow(Handle, screen, ref at, ref size, mem, ref from, 0, ref blend, 2 /* ULW_ALPHA */);
-        SelectObject(mem, old);
-        DeleteObject(dib);
-        DeleteDC(mem);
-        ReleaseDC(IntPtr.Zero, screen);
+        if (_dib != IntPtr.Zero && _w == w && _h == h) return true;
+        FreeBuffer();
+        _mem = CreateCompatibleDC(screen);
+        if (_mem == IntPtr.Zero) return false;
+        var bi = new BITMAPINFOHEADER { Size = Marshal.SizeOf<BITMAPINFOHEADER>(), Width = w, Height = -h, Planes = 1, BitCount = 32 };
+        _dib = CreateDIBSection(_mem, ref bi, 0, out _bits, IntPtr.Zero, 0);
+        if (_dib == IntPtr.Zero || _bits == IntPtr.Zero) { FreeBuffer(); return false; }
+        _old = SelectObject(_mem, _dib);
+        _w = w; _h = h;
+        return true;
+    }
+
+    void FreeBuffer()
+    {
+        if (_mem != IntPtr.Zero)
+        {
+            if (_old != IntPtr.Zero) { SelectObject(_mem, _old); _old = IntPtr.Zero; }
+            if (_dib != IntPtr.Zero) { DeleteObject(_dib); _dib = IntPtr.Zero; }
+            DeleteDC(_mem);
+            _mem = IntPtr.Zero;
+        }
+        _bits = IntPtr.Zero;
+        _w = _h = 0;
+    }
+
+    public delegate void PixelPainter(Span<uint> pixels);
+
+    // Draws premultiplied pixels straight into the persistent DIB and shows them at (x, y),
+    // avoiding GPU readbacks and per-frame GDI allocations.
+    public void Show(int w, int h, int x, int y, PixelPainter draw)
+    {
+        if (w <= 0 || h <= 0) return;
+        IntPtr screen = GetDC(IntPtr.Zero);
+        try
+        {
+            if (!EnsureBuffer(screen, w, h)) return;
+            unsafe
+            {
+                var span = new Span<uint>((void*)_bits, w * h);
+                span.Clear();
+                draw(span);
+            }
+            var at = new POINT { X = x, Y = y };
+            var size = new SIZE { Cx = w, Cy = h };
+            var from = new POINT();
+            var blend = new BLENDFUNCTION { SourceConstantAlpha = 255, AlphaFormat = 1 /* AC_SRC_ALPHA */ };
+            UpdateLayeredWindow(Handle, screen, ref at, ref size, _mem, ref from, 0, ref blend, 2 /* ULW_ALPHA */);
+        }
+        finally { ReleaseDC(IntPtr.Zero, screen); }
         SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        Cloak(false);
-        Shown = true;
+        if (!Shown)
+        {
+            Cloak(false);
+            Shown = true;
+        }
     }
 
     public void Move(int x, int y) => SetWindowPos(Handle, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -234,6 +273,12 @@ sealed class MapWindow : NativeWindow
         if (!Shown) return;
         Cloak(true);
         Shown = false;
+    }
+
+    public void Dispose()
+    {
+        FreeBuffer();
+        DestroyHandle();
     }
 }
 
@@ -312,6 +357,9 @@ sealed class Thumbnail : IDisposable
         Set(x, y, w, h, src, c1 - c0 >= 0.5f && s1 > s0 ? opacity : 0);
     }
 
+    DWM_THUMBNAIL_PROPERTIES _last;
+    bool _hasLast;
+
     void Set(float x, float y, float w, float h, RECT src, float opacity)
     {
         var p = new DWM_THUMBNAIL_PROPERTIES
@@ -322,6 +370,16 @@ sealed class Thumbnail : IDisposable
             Opacity = (byte)Math.Clamp(opacity * 255, 0, 255),
             Visible = opacity > 0.003 ? 1 : 0,
         };
+        if (_hasLast
+            && _last.Visible == p.Visible
+            && (p.Visible == 0 || (_last.Opacity == p.Opacity
+                && _last.Destination.Left == p.Destination.Left && _last.Destination.Top == p.Destination.Top
+                && _last.Destination.Right == p.Destination.Right && _last.Destination.Bottom == p.Destination.Bottom
+                && _last.Source.Left == p.Source.Left && _last.Source.Top == p.Source.Top
+                && _last.Source.Right == p.Source.Right && _last.Source.Bottom == p.Source.Bottom)))
+            return;
+        _last = p;
+        _hasLast = true;
         if (_holding) Pending[_id] = p;
         else DwmUpdateThumbnailProperties(_id, ref p);
     }

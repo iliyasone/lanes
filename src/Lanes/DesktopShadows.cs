@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Lanes.Core;
@@ -39,6 +40,7 @@ sealed class DesktopShadows : IDisposable
     readonly List<IntPtr> _hooks = new();
     WinEventProc? _proc;
     IntPtr _instance;
+    IntPtr _memDc;
     uint _threadId;
     double _dueAt;
     long _lastError;
@@ -98,7 +100,7 @@ sealed class DesktopShadows : IDisposable
                     double now = Now;
                     if (now >= _dueAt)
                     {
-                        _dueAt = now + 0.5;
+                        _dueAt = now + 2.5;
                         Reconcile();
                     }
                     Arm(StepFades(now) ? 0.015 : _dueAt - Now);
@@ -116,6 +118,7 @@ sealed class DesktopShadows : IDisposable
         foreach (var h in _hooks) UnhookWinEvent(h);
         foreach (var sh in _shades.Values) Destroy(sh);
         _shades.Clear();
+        if (_memDc != IntPtr.Zero) { DeleteDC(_memDc); _memDc = IntPtr.Zero; }
     }
 
     void Failed(Exception e)
@@ -260,7 +263,8 @@ sealed class DesktopShadows : IDisposable
         var frame = new PixelRect(r.Left, r.Top, r.Width, r.Height);
         double scale = Math.Max(96, GetDpiForWindow(h)) / 96.0;
         var look = Look(scale);
-        var pieces = look.Pieces(frame);
+        Span<PixelRect> pieces = stackalloc PixelRect[4];
+        look.WritePieces(frame, pieces);
         if (!sh.Drawn || frame.W != sh.Frame.W || frame.H != sh.Frame.H || scale != sh.Scale)
         {
             for (int i = 0; i < 4; i++) Paint(sh, i, pieces[i], frame, look);
@@ -389,22 +393,26 @@ sealed class DesktopShadows : IDisposable
             if (sh.Shown) ShowWindow(hwnd, empty ? SW_HIDE : SW_SHOWNOACTIVATE);
         }
         if (empty) return;
-        IntPtr screen = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(screen);
-        var bi = new BITMAPINFOHEADER { Size = Marshal.SizeOf<BITMAPINFOHEADER>(), Width = at.W, Height = -at.H, Planes = 1, BitCount = 32 };
-        IntPtr dib = CreateDIBSection(mem, ref bi, 0, out IntPtr bits, IntPtr.Zero, 0);
-        if (dib != IntPtr.Zero)
+        IntPtr screen = GetDC(IntPtr.Zero);
+        if (_memDc == IntPtr.Zero) _memDc = CreateCompatibleDC(screen);
+        IntPtr mem = _memDc;
+        if (mem != IntPtr.Zero)
         {
-            unsafe { look.Draw(new Span<uint>((void*)bits, at.W * at.H), at.W, at, frame); }
-            IntPtr old = SelectObject(mem, dib);
-            var pos = new POINT { X = at.X, Y = at.Y };
-            var size = new SIZE { Cx = at.W, Cy = at.H };
-            var from = new POINT();
-            var blend = new BLENDFUNCTION { SourceConstantAlpha = (byte)(sh.Alpha * 255), AlphaFormat = 1 /* AC_SRC_ALPHA */ };
-            UpdateLayeredWindow(hwnd, screen, ref pos, ref size, mem, ref from, 0, ref blend, 2 /* ULW_ALPHA */);
-            SelectObject(mem, old);
-            DeleteObject(dib);
+            var bi = new BITMAPINFOHEADER { Size = Marshal.SizeOf<BITMAPINFOHEADER>(), Width = at.W, Height = -at.H, Planes = 1, BitCount = 32 };
+            IntPtr dib = CreateDIBSection(mem, ref bi, 0, out IntPtr bits, IntPtr.Zero, 0);
+            if (dib != IntPtr.Zero && bits != IntPtr.Zero)
+            {
+                unsafe { look.Draw(new Span<uint>((void*)bits, at.W * at.H), at.W, at, frame); }
+                IntPtr old = SelectObject(mem, dib);
+                var pos = new POINT { X = at.X, Y = at.Y };
+                var size = new SIZE { Cx = at.W, Cy = at.H };
+                var from = new POINT();
+                var blend = new BLENDFUNCTION { SourceConstantAlpha = (byte)(sh.Alpha * 255), AlphaFormat = 1 /* AC_SRC_ALPHA */ };
+                UpdateLayeredWindow(hwnd, screen, ref pos, ref size, mem, ref from, 0, ref blend, 2 /* ULW_ALPHA */);
+                SelectObject(mem, old);
+                DeleteObject(dib);
+            }
         }
-        DeleteDC(mem);
         ReleaseDC(IntPtr.Zero, screen);
     }
 
@@ -414,25 +422,33 @@ sealed class DesktopShadows : IDisposable
     {
         var look = Look(scale);
         var f = new PixelRect(frame.Left, frame.Top, frame.Width, frame.Height);
-        foreach (var piece in look.Pieces(f))
+        Span<PixelRect> pieces = stackalloc PixelRect[4];
+        look.WritePieces(f, pieces);
+        for (int pi = 0; pi < 4; pi++)
         {
+            var piece = pieces[pi];
             int l = Math.Max(piece.X, monitor.Left), t = Math.Max(piece.Y, monitor.Top);
             int r = Math.Min(piece.Right, monitor.Right), b = Math.Min(piece.Bottom, monitor.Bottom);
             if (r <= l || b <= t) continue;
             var part = new PixelRect(l, t, r - l, b - t);
-            var shade = new uint[part.W * part.H];
-            look.Draw(shade, part.W, part, f);
-            uint* px = (uint*)p.Data;
-            for (int y = 0; y < part.H; y++)
+            int len = part.W * part.H;
+            var shade = ArrayPool<uint>.Shared.Rent(len);
+            try
             {
-                uint* row = px + (long)(t - monitor.Top + y) * p.Width + (l - monitor.Left);
-                for (int x = 0; x < part.W; x++)
+                look.Draw(shade.AsSpan(0, len), part.W, part, f);
+                uint* px = (uint*)p.Data;
+                for (int y = 0; y < part.H; y++)
                 {
-                    uint keep = 255 - (shade[y * part.W + x] >> 24), c = row[x];
-                    if (keep == 255) continue;
-                    row[x] = 0xFF000000 | ((c >> 16 & 0xFF) * keep / 255) << 16 | ((c >> 8 & 0xFF) * keep / 255) << 8 | (c & 0xFF) * keep / 255;
+                    uint* row = px + (long)(t - monitor.Top + y) * p.Width + (l - monitor.Left);
+                    for (int x = 0; x < part.W; x++)
+                    {
+                        uint keep = 255 - (shade[y * part.W + x] >> 24), c = row[x];
+                        if (keep == 255) continue;
+                        row[x] = 0xFF000000 | ((c >> 16 & 0xFF) * keep / 255) << 16 | ((c >> 8 & 0xFF) * keep / 255) << 8 | (c & 0xFF) * keep / 255;
+                    }
                 }
             }
+            finally { ArrayPool<uint>.Shared.Return(shade); }
         }
     }
 
