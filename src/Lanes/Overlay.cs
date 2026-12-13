@@ -250,9 +250,9 @@ sealed class MapWindow : NativeWindow, IDisposable
             UpdateLayeredWindow(Handle, screen, ref at, ref size, _mem, ref from, 0, ref blend, 2 /* ULW_ALPHA */);
         }
         finally { ReleaseDC(IntPtr.Zero, screen); }
+        SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         if (!Shown)
         {
-            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             Cloak(false);
             Shown = true;
         }

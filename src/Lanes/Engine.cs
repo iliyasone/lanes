@@ -440,12 +440,19 @@ sealed partial class Engine : IGestureSink
         else { bmp.Dispose(); _gfx.MarkFreed(); }
     }
 
-    void FlushDeferredGpu()
+    void FlushDeferredGpu(ID2D1Bitmap1? keep = null)
     {
         if (_deferredGpu.Count == 0) return;
-        foreach (var b in _deferredGpu) b.Dispose();
-        _deferredGpu.Clear();
-        _gfx?.MarkFreed();
+        bool kept = false;
+        for (int i = _deferredGpu.Count - 1; i >= 0; i--)
+        {
+            var b = _deferredGpu[i];
+            if (keep != null && ReferenceEquals(b, keep)) { kept = true; continue; }
+            b.Dispose();
+            _deferredGpu.RemoveAt(i);
+            _gfx?.MarkFreed();
+        }
+        if (!kept) _deferredGpu.Clear();
     }
 
     // ---------- desktops and lanes ----------

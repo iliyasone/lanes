@@ -168,11 +168,17 @@ sealed class Gfx : IDisposable
     // a frame ahead of what Lanes draws round them (their shadows).
     public void End()
     {
-        Dc.EndDraw();
-        _swap!.Present(1, PresentFlags.None).CheckError();
-        _dirty = false;
-        if (Frames.Count < 4096) Frames.Add(System.Diagnostics.Stopwatch.GetTimestamp());
-        Thumbnail.Release();
+        try
+        {
+            Dc.EndDraw().CheckError();
+            _swap!.Present(1, PresentFlags.None).CheckError();
+            _dirty = false;
+            if (Frames.Count < 4096) Frames.Add(System.Diagnostics.Stopwatch.GetTimestamp());
+        }
+        finally
+        {
+            Thumbnail.Release();
+        }
     }
 
     // Direct3D frees the GPU memory of a released picture only once its queue of work is handed
@@ -229,7 +235,7 @@ sealed class Gfx : IDisposable
         var alpha = p.Opaque ? D2DAlpha.Ignore : D2DAlpha.Premultiplied;
         if (existing != null && existing.PixelSize.Width == w && existing.PixelSize.Height == h && existing.PixelFormat.AlphaMode == alpha)
         {
-            existing.CopyFromMemory(src, pitch);
+            existing.CopyFromMemory(src, pitch).CheckError();
             return existing;
         }
         if (existing != null) { existing.Dispose(); MarkFreed(); }
@@ -244,12 +250,24 @@ sealed class Gfx : IDisposable
         var bmp = Dc.CreateBitmap(new SizeI(Math.Max(1, w), Math.Max(1, h)), IntPtr.Zero, 0,
             new BitmapProperties1(new D2DPixelFormat(Format.B8G8R8A8_UNorm, D2DAlpha.Premultiplied), 96, 96, BitmapOptions.Target));
         Dc.Target = bmp;
-        Dc.BeginDraw();
-        Dc.Clear(new Color4(0, 0, 0, 0));
-        RoundImage(src, 0, 0, w, h, radius, 1);
-        Dc.EndDraw();
-        Dc.Target = _target;
-        return bmp;
+        try
+        {
+            Dc.BeginDraw();
+            Dc.Clear(new Color4(0, 0, 0, 0));
+            RoundImage(src, 0, 0, w, h, radius, 1);
+            Dc.EndDraw().CheckError();
+            return bmp;
+        }
+        catch
+        {
+            bmp.Dispose();
+            MarkFreed();
+            throw;
+        }
+        finally
+        {
+            Dc.Target = _target;
+        }
     }
 
     // Single solid-color brush reused across every draw call (zero GPU brush leaks).

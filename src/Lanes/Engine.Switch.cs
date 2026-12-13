@@ -87,7 +87,7 @@ sealed partial class Engine
             if (pending.Outcome == Outcome.Next) pending.NextWindows = new();
             else if (pending.Outcome == Outcome.Previous) pending.PreviousWindows = new();
             else pending.FromWindows = new();
-            FinishSwitch(keepOverlay: true);
+            FinishSwitch(keepOverlay: true, keepBitmap: from);
             DiscardTouchCapture();
         }
         else
@@ -123,6 +123,7 @@ sealed partial class Engine
             _overlay.Place();
             RenderSwitch();
             _overlay.Show();
+            if (_map.Shown) _map.Raise();
         }
         Log.Write($"switch {axis} from {Title(_current)}; previous {(s.Previous is Guid a ? Title(a) : "-")}, next {(s.Next is Guid b ? Title(b) : "-")}; {CaptureNote}");
     }
@@ -197,7 +198,7 @@ sealed partial class Engine
     // The lanes remember where you were in each; saved once the picture has gone.
     bool _lanesChanged;
 
-    void FinishSwitch(bool keepOverlay = false)
+    void FinishSwitch(bool keepOverlay = false, ID2D1Bitmap1? keepBitmap = null)
     {
         var s = _switch!;
         SwitchNow(s);
@@ -210,7 +211,7 @@ sealed partial class Engine
             _overlay.Hide();
         }
         foreach (var (_, thumb) in s.PreviousWindows.Concat(s.NextWindows).Concat(s.FromWindows)) thumb.Dispose();
-        FlushDeferredGpu();
+        FlushDeferredGpu(keepBitmap);
         if (keepOverlay) return;
         DropTaskbar();
         if (_lanesChanged) Settings.SaveLanes(_lanes);
