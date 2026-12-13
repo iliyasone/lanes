@@ -381,6 +381,8 @@ sealed class Gfx : IDisposable
         _factory.Dispose();
         _dxgi3?.Dispose();
         Write.Dispose();
+        // Force deferred destruction of the flip-model swap chain before creating a replacement on the same HWND.
+        try { _context.ClearState(); _context.Flush(); } catch { }
         _context.Dispose();
         Device.Dispose();
     }

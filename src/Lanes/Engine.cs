@@ -856,42 +856,50 @@ sealed partial class Engine : IGestureSink
     // to JPEG asynchronously on the thread pool before disposing `pixels`.
     void Remember(Guid desktop, Pixels pixels, bool uploadGpu = true)
     {
-        var monitor = PointerMonitor().Monitor;
-        CoverPill(desktop, pixels, monitor);
-        SavePillPatch(desktop, pixels, monitor);
-
-        _fullScreen[desktop] = FullScreenInFront(pixels.Width, pixels.Height);
-        if (!_fullScreen[desktop] && monitor.Width == pixels.Width && monitor.Height == pixels.Height && TaskbarOn(monitor) is RECT bar)
-        {
-            string key = KeyFor(desktop);
-            Pixels? strip = null;
-            RECT stripRect = default;
-            lock (_wallpaperAssets)
-                if (_wallpaperAssets.TryGetValue(key, out var wa) && wa.Width == pixels.Width && wa.Height == pixels.Height && wa.TaskbarStrip != null)
-                { strip = wa.TaskbarStrip; stripRect = wa.TaskbarRect; }
-            if (strip != null && stripRect.Left == bar.Left && stripRect.Top == bar.Top && stripRect.Width == bar.Width && stripRect.Height == bar.Height)
-                pixels.PasteAt(strip, bar.Left, bar.Top);
-            else pixels.Fill(bar, pixels.Plain(bar));
-        }
-
-        if (uploadGpu && pixels.Width == _overlay.Monitor.Width && pixels.Height == _overlay.Monitor.Height)
-        {
-            _bitmaps.TryGetValue(desktop, out var existing);
-            // Update in-place if not currently held by an active switch; else replace and defer disposal.
-            if (existing != null && InUseBySwitch(existing))
-            {
-                DisposeGpu(existing);
-                _bitmaps[desktop] = _gfx.Bitmap(pixels, Inner);
-            }
-            else _bitmaps[desktop] = _gfx.UpdateOrCreate(existing, pixels, Inner);
-        }
-        else if (_bitmaps.Remove(desktop, out var oldBmp)) DisposeGpu(oldBmp);
-
-        if (_tilePictures.Remove(desktop, out var tile)) { tile.Dispose(); _gfx.MarkFreed(); }
-        if (_prewarm.Remove(desktop, out var pt)) DisposePixelsTask(pt);
-
-        long ver = ++_snapVersion;
         int w = pixels.Width, h = pixels.Height;
+        long ver;
+        try
+        {
+            var monitor = PointerMonitor().Monitor;
+            CoverPill(desktop, pixels, monitor);
+            SavePillPatch(desktop, pixels, monitor);
+
+            _fullScreen[desktop] = FullScreenInFront(w, h);
+            if (!_fullScreen[desktop] && monitor.Width == w && monitor.Height == h && TaskbarOn(monitor) is RECT bar)
+            {
+                string key = KeyFor(desktop);
+                Pixels? strip = null;
+                RECT stripRect = default;
+                lock (_wallpaperAssets)
+                    if (_wallpaperAssets.TryGetValue(key, out var wa) && wa.Width == w && wa.Height == h && wa.TaskbarStrip != null)
+                    { strip = wa.TaskbarStrip; stripRect = wa.TaskbarRect; }
+                if (strip != null && stripRect.Left == bar.Left && stripRect.Top == bar.Top && stripRect.Width == bar.Width && stripRect.Height == bar.Height)
+                    pixels.PasteAt(strip, bar.Left, bar.Top);
+                else pixels.Fill(bar, pixels.Plain(bar));
+            }
+
+            if (uploadGpu && w == _overlay.Monitor.Width && h == _overlay.Monitor.Height)
+            {
+                _bitmaps.TryGetValue(desktop, out var existing);
+                // Update in-place if not currently held by an active switch; else replace and defer disposal.
+                if (existing != null && InUseBySwitch(existing))
+                {
+                    DisposeGpu(existing);
+                    _bitmaps[desktop] = _gfx.Bitmap(pixels, Inner);
+                }
+                else _bitmaps[desktop] = _gfx.UpdateOrCreate(existing, pixels, Inner);
+            }
+            else if (_bitmaps.Remove(desktop, out var oldBmp)) DisposeGpu(oldBmp);
+
+            if (_tilePictures.Remove(desktop, out var tile)) { tile.Dispose(); _gfx?.MarkFreed(); }
+            if (_prewarm.Remove(desktop, out var pt)) DisposePixelsTask(pt);
+            ver = ++_snapVersion;
+        }
+        catch
+        {
+            pixels.Dispose();
+            throw;
+        }
         Task.Run(() =>
         {
             try { return Capture.EncodeJpeg(pixels); }
