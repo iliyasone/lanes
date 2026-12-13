@@ -157,7 +157,7 @@ sealed partial class Engine
             else BringNow(windows[0]);
             return;
         }
-        if (windows.Count == 0) return;
+        if (windows.Count == 0 || !EnsureGfx()) return;
         _touchCaptureOf = _current;
         BeginOverview(app, windows);
         _overview!.Tracking = false;

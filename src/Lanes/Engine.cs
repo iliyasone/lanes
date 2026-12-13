@@ -239,7 +239,7 @@ sealed partial class Engine : IGestureSink
             catch (Exception e)
             {
                 Log.Write($"engine: {e}");
-                if (Gfx.IsDeviceLost(e) || _gfx?.DeviceLost == true) RecoverGfx();
+                if (Gfx.IsDeviceLost(e) || _gfx == null || _gfx.DeviceLost) RecoverGfx();
                 else Reset();
             }
         }
@@ -365,6 +365,7 @@ sealed partial class Engine : IGestureSink
     void Render()
     {
         _redraw = false;
+        if (_gfx == null) return;
         if (_switch != null) RenderSwitch();
         else if (_overview != null) RenderOverview();
     }
@@ -398,18 +399,24 @@ sealed partial class Engine : IGestureSink
         long now = Environment.TickCount64;
         if (now - _lastGfxRecover < 2000) return;
         _lastGfxRecover = now;
+        Gfx? next = null;
         try
         {
             DisposeAllGpuBitmaps();
-            _gfx?.Dispose();
+            var old = _gfx;
+            _gfx = null!;
+            old?.Dispose();
             _overlay.PickArea();
             _picturesFor = _overlay.Area;
-            _gfx = new Gfx();
-            _gfx.Attach(_overlay.Handle, _overlay.Area.Width, _overlay.Area.Height);
+            next = new Gfx();
+            next.Attach(_overlay.Handle, _overlay.Area.Width, _overlay.Area.Height);
+            _gfx = next;
+            next = null;
             Log.Write("graphics recovered");
         }
         catch (Exception ex)
         {
+            next?.Dispose();
             Log.Write($"graphics recover failed: {ex.Message}");
         }
     }
@@ -437,7 +444,7 @@ sealed partial class Engine : IGestureSink
     void DisposeGpu(ID2D1Bitmap1 bmp)
     {
         if (InUseBySwitch(bmp)) _deferredGpu.Add(bmp);
-        else { bmp.Dispose(); _gfx.MarkFreed(); }
+        else { bmp.Dispose(); _gfx?.MarkFreed(); }
     }
 
     void FlushDeferredGpu(ID2D1Bitmap1? keep = null)
@@ -535,7 +542,7 @@ sealed partial class Engine : IGestureSink
         if (!Ready || _overlay.Shown || _switch != null || _overview != null || Touching) return;
         FlushDeferredGpu();
         DiscardPrewarm();
-        if (_gfx.DeviceLost) { RecoverGfx(); return; }
+        if (_gfx == null || _gfx.DeviceLost) { RecoverGfx(); return; }
         // Pictures let go since the last frame are freed only when dirty.
         _gfx.Flush();
         long now = Environment.TickCount64;
@@ -555,7 +562,10 @@ sealed partial class Engine : IGestureSink
         _lastSnapshot = now;
         _awake?.Renew();
         // As at touch time, windows that leave themselves out of Lanes' pictures (Ciao) do.
-        Remember(_current, Capture.ScreenWithout(PointerMonitor().Monitor, _overlay.Handle, out _), uploadGpu: !idleExpired);
+        Pixels snap;
+        try { snap = Capture.ScreenWithout(PointerMonitor().Monitor, _overlay.Handle, out _); }
+        finally { if (idleExpired) Capture.ReleaseScratch(); }
+        Remember(_current, snap, uploadGpu: !idleExpired);
         if (!idleExpired) Warm();
         TakeDesk();
     }
@@ -1334,10 +1344,18 @@ sealed partial class Engine : IGestureSink
     // A synthetic report, for the demo run on machines without a touchpad.
     public void Feed(TouchFrame frame) => Post(() => OnFrame((IntPtr)1, frame with { Time = Environment.TickCount64 }));
 
+    bool EnsureGfx()
+    {
+        if (_gfx != null && !_gfx.DeviceLost) return true;
+        RecoverGfx();
+        return _gfx != null && !_gfx.DeviceLost;
+    }
+
     public void Begin(GestureKind kind, Axis axis)
     {
         MarkActive();
         _ignoring = false;
+        if (!EnsureGfx()) { _ignoring = true; return; }
         if (kind == GestureKind.Scroll)
         {
             if (!BeginRowScroll(axis)) _ignoring = true;
@@ -1440,7 +1458,7 @@ sealed partial class Engine : IGestureSink
 
     void OpenOverview()
     {
-        if (!Ready || _overview != null || _switch != null) return;
+        if (!Ready || _overview != null || _switch != null || !EnsureGfx()) return;
         MarkActive();
         _touchCaptureOf = _current;
         BeginOverview();
@@ -1460,7 +1478,7 @@ sealed partial class Engine : IGestureSink
 
     void KeyStep(Direction way)
     {
-        if (!Ready || Touching) return;
+        if (!Ready || Touching || !EnsureGfx()) return;
         MarkActive();
         var axis = way is Direction.Left or Direction.Right ? Axis.Horizontal : Axis.Vertical;
         bool next = way is Direction.Right or Direction.Down;
@@ -1574,7 +1592,7 @@ sealed partial class Engine : IGestureSink
                     _e.OnDesktopChanged();
                     break;
                 case WM_DISPLAYCHANGE:
-                    if (_e._gfx != null && (_e._gfx.Software || _e._gfx.DeviceLost)) _e.RecoverGfx();
+                    if (_e._gfx == null || _e._gfx.Software || _e._gfx.DeviceLost) _e.RecoverGfx();
                     break;
             }
             base.WndProc(ref m);

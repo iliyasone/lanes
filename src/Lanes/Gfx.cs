@@ -37,7 +37,7 @@ sealed class Gfx : IDisposable
     public int Width { get; private set; }
     public int Height { get; private set; }
     public readonly bool Software;
-    bool _dirty;
+    bool _dirty, _disposed;
     readonly Dictionary<(float, FontWeight, bool, string?), IDWriteTextFormat> _formats = new();
     readonly Dictionary<(string, IDWriteTextFormat), float> _widths = new();
 
@@ -110,7 +110,7 @@ sealed class Gfx : IDisposable
     public static bool IsDeviceLost(Exception e) =>
         e is SharpGenException se && se.ResultCode.Code is D2DERR_RECREATE_TARGET or DXGI_ERROR_DEVICE_REMOVED or DXGI_ERROR_DEVICE_HUNG or DXGI_ERROR_DEVICE_RESET or DXGI_ERROR_DRIVER_INTERNAL_ERROR;
 
-    public bool DeviceLost => Device.DeviceRemovedReason.Failure;
+    public bool DeviceLost => _disposed || Device.DeviceRemovedReason.Failure;
 
     public void Attach(IntPtr hwnd, int width, int height)
     {
@@ -365,6 +365,8 @@ sealed class Gfx : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _brush.Dispose();
         foreach (var f in _formats.Values) f.Dispose();
         _formats.Clear();
