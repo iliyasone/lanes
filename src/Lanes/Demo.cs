@@ -197,6 +197,7 @@ static class Demo
             await Task.Delay(500);
             Log.Write(clicked ? "click reached the window under the overlay" : "CLICK BLOCKED by the overlay");
             await KeySwitches(engine, dir);
+            await DragAcross(engine, dir);
             await WindowButtons(engine, dir, editor);
             await AppWindowsShown(engine, dir, top);
             await FullScreenTaskbar(engine, dir);
@@ -491,6 +492,79 @@ static class Demo
             await Press(Direction.Left, 0x25),
         };
         Log.Write($"keys: {string.Join(", ", done)}; {(Desktops.Current == start ? "back where they started" : "NOT BACK")}; in front {Describe(GetForegroundWindow())}");
+    }
+
+    // Something held with the button down and a finger still on the touchpad, as a file dragged
+    // with it, taken to the lane above by Win+Ctrl+Up and dropped on a window there.
+    static async Task DragAcross(Engine engine, string dir)
+    {
+        if (await engine.Ask(() => engine.Beside(Direction.Up)) is not Guid above) { Log.Write("drag by keys: NO DESKTOP ABOVE"); return; }
+        var here = Desktops.Current;
+        var area = Screen.PrimaryScreen!.WorkingArea;
+        var box = new Rectangle(area.Left + area.Width / 3, area.Top + area.Height / 3, area.Width / 3, area.Height / 3);
+        Form Window(string title, Color back) => new() { Text = title, BackColor = back, StartPosition = FormStartPosition.Manual, Bounds = box, ShowInTaskbar = true };
+
+        string got = "NOTHING";
+        using var target = Window("Drop here", Color.FromArgb(0x20, 0x50, 0x30));
+        target.AllowDrop = true;
+        target.DragEnter += (_, e) => e.Effect = DragDropEffects.Copy;
+        target.DragDrop += (_, e) => got = e.Data?.GetData(DataFormats.Text) as string ?? "SOMETHING ELSE";
+        target.Show();
+        Desktops.MoveWindow(target.Handle, above);
+
+        // On a thread of its own, as another program's would be: dragging holds its thread up.
+        var shown = new TaskCompletionSource<Form>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool dragging = false;
+        var thread = new Thread(() =>
+        {
+            var source = Window("Drag from here", Color.FromArgb(0x50, 0x30, 0x20));
+            source.MouseDown += (_, _) =>
+            {
+                Volatile.Write(ref dragging, true);
+                source.DoDragDrop("the file", DragDropEffects.All);
+                Volatile.Write(ref dragging, false);
+            };
+            source.Shown += (_, _) => shown.SetResult(source);
+            Application.Run(source);
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        var from = await shown.Task;
+        AppWindows.Activate(from.Handle);
+        await Task.Delay(800);
+
+        using var cts = new CancellationTokenSource();
+        var finger = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested) { engine.Feed(new TouchFrame(0, new[] { new Finger(1, 0.5, 0.3) })); await Task.Delay(8); }
+        });
+        int x = box.Left + box.Width / 2, y = box.Top + box.Height / 2;
+        MoveTo(x, y);
+        await Task.Delay(100);
+        mouse_event(0x2, 0, 0, 0, IntPtr.Zero);
+        for (int i = 1; i <= 10; i++) { await Task.Delay(30); MoveTo(x + 4 * i, y); }
+        bool began = Volatile.Read(ref dragging);
+        Key(0x5B, false); Key(0xA2, false);
+        await Task.Delay(100);
+        Key(0x26, false); Key(0x26, true);
+        await Task.Delay(140);
+        engine.Screenshot(Path.Combine(dir, "25-key-drag.png"));
+        Key(0xA2, true); Key(0x5B, true);
+        await Task.Delay(1500);
+        bool there = Desktops.Current == above, held = Volatile.Read(ref dragging);
+        for (int i = 9; i >= 0; i--) { MoveTo(x + 4 * i, y); await Task.Delay(30); }
+        engine.Screenshot(Path.Combine(dir, "26-key-drag-there.png"));
+        await Task.Delay(300);
+        Release();
+        cts.Cancel();
+        await finger;
+        engine.Feed(new TouchFrame(0, Array.Empty<Finger>()));
+        await Task.Delay(500);
+        Log.Write($"drag by keys: {(began ? "began" : "DID NOT BEGIN")}, {(there ? "went to the desktop above" : "STAYED ON ITS DESKTOP")}, {(held ? "still held there" : "LET GO ON THE WAY")}, the window there got {got}");
+        from.BeginInvoke(from.Close);
+        target.Close();
+        Desktops.Switch(here);
+        await Task.Delay(2500);
     }
 
     // Moves the pointer as a mouse would (low-level hooks see it).

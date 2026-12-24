@@ -23,7 +23,8 @@ it works in all four directions:
 Win+Ctrl+arrows do the same from the keyboard: left and right along your lane, up and down to
 the lane above or below (on a Mac, Ctrl+arrows go between Spaces, which lie in one row).
 The picture slides over by itself, and where there is no desktop it gives a little; in the
-overview they move as four fingers do there.
+overview they move as four fingers do there. A file you are dragging goes along: hold it, press
+Win+Ctrl+an arrow, and drop it on the other desktop.
 
 Each lane remembers where you were. Say Messages lives in the lane above: from any desktop
 of your lane, a swipe down brings Messages. Go down to the lane below, open a code agent
