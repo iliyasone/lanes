@@ -1481,12 +1481,13 @@ sealed partial class Engine : IGestureSink
     // Win and Ctrl are both down: a picture of the screen for the switch an arrow may start.
     public void KeysReady() => Post(() =>
     {
-        if (Ready && !_overlay.Shown && _switch == null && _overview == null && !Touching) StartTouchCapture();
+        if (Ready && !_overlay.Shown && _switch == null && _overview == null) StartTouchCapture();
     });
 
     void KeyStep(Direction way)
     {
-        if (!Ready || Touching || !EnsureGfx()) return;
+        // A finger on the pad may be holding a file being dragged: only a swipe going on is in the way.
+        if (!Ready || _recognizers.Values.Any(r => r.Tracking) || !EnsureGfx()) return;
         MarkActive();
         var axis = way is Direction.Left or Direction.Right ? Axis.Horizontal : Axis.Vertical;
         bool next = way is Direction.Right or Direction.Down;
