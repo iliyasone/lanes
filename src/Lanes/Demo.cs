@@ -83,6 +83,45 @@ static class Demo
             await Task.Delay(1200);
             engine.Screenshot(Path.Combine(dir, "4-overview-open.png"));
 
+            // An agent at work on another desktop, then in a window of this one.
+            using (var worker = new DemoAgent())
+            {
+                foreach (var (title, shot) in new[] { ("Agent", "4e-agent-cursor.png"), ("Editor", "4f-agent-here.png") })
+                {
+                    var form = Application.OpenForms.Cast<Form>().First(f => f.Text == title);
+                    // On the other desktop at the window's bottom edge: only the tip is on the window.
+                    int y = title == "Agent" ? Native.Frame(form.Handle).Bottom - 8 : form.Top + form.Height / 2;
+                    worker.Work(form.Handle, new Point(form.Left + form.Width * 3 / 5, y));
+                    await Task.Delay(1500);
+                    engine.Screenshot(Path.Combine(dir, shot));
+                    await Seen(shot, title == "Agent" ? agent : editor, title == "Editor" ? title : null);
+                }
+            }
+            await Task.Delay(900);
+            engine.Screenshot(Path.Combine(dir, "4g-agent-gone.png"));
+            await Seen("4g-agent-gone.png", null, null);
+
+            // The orange of the cursor is on the picture of this desktop and on this window, and
+            // on no other.
+            async Task Seen(string shot, Guid? desktop, string? window)
+            {
+                await Task.Delay(500);
+                var (tiles, windows) = await engine.OverviewLayout();
+                using var bmp = new Bitmap(Path.Combine(dir, shot));
+                int Orange(Rectangle r)
+                {
+                    r.Intersect(new Rectangle(Point.Empty, bmp.Size));
+                    int n = 0;
+                    for (int y = r.Top; y < r.Bottom; y++)
+                        for (int x = r.Left; x < r.Right; x++)
+                            if (bmp.GetPixel(x, y) is var c && Math.Abs(c.R - 255) + Math.Abs(c.G - 138) + Math.Abs(c.B - 61) < 30) n++;
+                    return n;
+                }
+                var on = tiles.Where(t => t.Kind == TileKind.Desktop).Select(t => (Is: Orange(t.Rect), Should: t.Desktop == desktop))
+                    .Concat(windows.Select(w => (Is: Orange(w.Rect), Should: w.Title == window))).ToList();
+                Log.Write($"agent's cursor in {shot}: {(on.All(x => x.Is > 20 == x.Should) && on.Count(x => x.Should) == (desktop == null ? 0 : 1) + (window == null ? 0 : 1) ? "where it works" : "WRONG")} ({string.Join(", ", on.Select(x => x.Is))} orange pixels)");
+            }
+
             // The pointer over a window: its shadow grows and deepens, still right under it.
             var (_, shown) = await engine.OverviewLayout();
             var editorBox = shown.First(w => w.Title == "Editor").Rect;

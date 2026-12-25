@@ -228,6 +228,7 @@ sealed partial class Engine : IGestureSink
                     // Faster while Lanes' pill is fading, a volume reveal is pending, or fingers are down;
                     // deep 1000 ms sleep when completely idle to keep background CPU near 0%.
                     uint waitMs = _map.Shown || _revealAt > 0 || WindowsPill.Hidden ? 15u
+                        : _overview is { Agents.Count: > 0 } ? 50u
                         : Touching || _retakeAt > 0 || _overview != null ? 200u
                         : 1000u;
                     MessageLoop.Wait(waitMs);
@@ -283,7 +284,7 @@ sealed partial class Engine : IGestureSink
         WindowsPill.Restore();
     }
 
-    bool Animating => _switch != null || _overview is { } o && (o.Tracking || o.Spring != null || o.Zoom != null || o.Swipe != null || o.Moving || o.Added != null || o.Scroll != null || o.Dwell != null) || _flights.Count > 0 || _redraw;
+    bool Animating => _switch != null || _overview is { } o && (o.Tracking || o.Spring != null || o.Zoom != null || o.Swipe != null || o.Moving || o.Added != null || o.Scroll != null || o.Dwell != null || o.AgentsMoving) || _flights.Count > 0 || _redraw;
     Awake? _awake;
     DesktopShadows? _shadows;
     bool _redraw;

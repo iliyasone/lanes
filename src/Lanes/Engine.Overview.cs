@@ -188,6 +188,11 @@ sealed partial class Engine
         public AppRef? App;
         public List<(ShadowPictures Shadow, Thumbnail Thumb, Box At)> Others = new();
         public IntPtr? Restore;
+        // The cursors of agents at work (see StepAgents), and their live pictures by window.
+        public readonly List<AgentMark> Agents = new();
+        public readonly Dictionary<IntPtr, AgentPicture> AgentPictures = new();
+        public bool AgentsMoving, AgentsLooking;
+        public double AgentsAt, AgentsStep;
         public bool Open => !Tracking && Spring == null && Zoom == null && P > 0.99;
         public bool Idle => Open && Drag == null && Swipe == null && Going == null;
     }
@@ -643,6 +648,7 @@ sealed partial class Engine
     {
         var o = _overview!;
         Glide(o, now);
+        StepAgents(o, now);
         for (int i = o.Leaving.Count - 1; i >= 0; i--)
             if (now - o.Leaving[i].Start > o.Leaving[i].Time)
             {
@@ -826,6 +832,7 @@ sealed partial class Engine
         Hook(false);
         Log.Write($"overview drawn: {_gfx.FrameStats()}");
         o.Page.Dispose();
+        DropAgents(o);
         foreach (var x in o.Others) { x.Shadow.Dispose(); x.Thumb.Dispose(); }
         o.Swipe?.PreviousPage?.Dispose();
         o.Swipe?.NextPage?.Dispose();
@@ -1826,6 +1833,7 @@ sealed partial class Engine
             WindowEdge(b, sa * wa);
             page.Shadows[i].Place(b, page.Lift[i], sa * wa, 1, clip);
             page.Thumbs[i].Place((float)b.X, (float)b.Y, (float)b.W, (float)b.H, keep * wa, clip);
+            PlaceAgent(o, page, i, b, keep * wa, clip);
         }
         if (sw?.PreviousPage != null && sw.PreviousPage != other) sw.PreviousPage.Hide();
         if (sw?.NextPage != null && sw.NextPage != other) sw.NextPage.Hide();
@@ -1850,7 +1858,9 @@ sealed partial class Engine
             WindowEdge(b, sa, size);
             page.Shadows[dw.Window].Place(b, 1 + Ease(Math.Min(1, (Now - dw.Since) / PickUp)), sa, size);
             page.Thumbs[dw.Window].Place((float)b.X, (float)b.Y, (float)b.W, (float)b.H);
+            PlaceAgent(o, page, dw.Window, b, 1, float.NegativeInfinity);
         }
+        TidyAgents(o);
         foreach (var l in o.Leaving)
         {
             double u = Math.Clamp((Now - l.Start) / l.Time, 0, 1), t = Ease(u);
@@ -2008,6 +2018,7 @@ sealed partial class Engine
     {
         if (_tilePictures.TryGetValue(desktop, out var small)) _gfx.Image(small, x, y, w, h, alpha);
         else if (Picture(desktop) is { } pic) _gfx.RoundImage(pic, x, y, w, h, 8 * _overlay.Scale, alpha);
+        DrawAgents(desktop, x, y, w, h, alpha);
     }
 
     delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
