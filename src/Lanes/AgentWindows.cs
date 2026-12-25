@@ -31,7 +31,7 @@ static class AgentWindows
                 foreach (var c in AgentCursors.Find(pixels, width, scale))
                 {
                     var at = new RECT(r.Left + c.X, r.Top + c.Y, r.Left + c.X + c.W, r.Top + c.Y + c.H);
-                    if (Under(from, (at.Left + at.Right) / 2, (at.Top + at.Bottom) / 2) is var (window, frame))
+                    if (Under(from, at) is var (window, frame))
                         list.Add(new AgentCursor(at, window, frame, from, AgentCursors.Cut(pixels, width, c)));
                 }
             });
@@ -39,14 +39,14 @@ static class AgentWindows
         return list;
     }
 
-    // The first app window under the driver's one with this point in it.
-    static (IntPtr Window, RECT Frame)? Under(IntPtr layer, int x, int y)
+    // The first app window under the driver's one that the arrow is on, if only by its tip.
+    static (IntPtr Window, RECT Frame)? Under(IntPtr layer, RECT arrow)
     {
         for (IntPtr h = GetWindow(layer, GW_HWNDNEXT); h != IntPtr.Zero; h = GetWindow(h, GW_HWNDNEXT))
         {
             if (!IsWindowVisible(h) || IsIconic(h) || !AppWindows.IsAppKind(h) || Cloaked(h) && !CloakedByShell(h)) continue;
             var f = Frame(h);
-            if (x >= f.Left && x < f.Right && y >= f.Top && y < f.Bottom) return (h, f);
+            if (arrow.Right > f.Left && arrow.Left < f.Right && arrow.Bottom > f.Top && arrow.Top < f.Bottom) return (h, f);
         }
         return null;
     }

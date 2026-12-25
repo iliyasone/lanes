@@ -77,6 +77,7 @@ sealed partial class Engine
                 Log.Write($"overview: an agent works on desktop {Desktops.IndexOf(desktop) + 1}, in {AppWindows.AppName(c.Window)}");
             }
             bool same = m.Cursor is { } had && had.At.Width == c.At.Width && had.Picture.AsSpan().SequenceEqual(c.Picture);
+            if (m.Cursor?.Window != c.Window || !m.Cursor.Frame.Equals(c.Frame)) _redraw = true;
             (m.Cursor, m.ToX, m.ToY) = (c, x, y);
             if (same) continue;
             using var pixels = new Pixels(c.At.Width, c.At.Height, opaque: false);
