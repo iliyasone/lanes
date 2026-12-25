@@ -22,21 +22,24 @@ sealed partial class Engine
     sealed class AgentPicture
     {
         public Thumbnail Thumb = null!, Over = null!;
+        public Native.RECT Frame;
         public bool Placed;
     }
+
+    static bool AtRest(OverviewState o) => o.Idle && o.Scroll == null && o.App == null;
 
     // Looks for the cursors ten times a second while there are any, and moves them on. Only with
     // the overview open and at rest: taking the picture must not cost a gesture its frames.
     void StepAgents(OverviewState o, double now)
     {
-        if (o.Idle && o.App == null && !o.AgentsLooking && now - o.AgentsAt >= (o.Agents.Count > 0 ? 0.1 : 0.4))
+        if (AtRest(o) && !o.AgentsLooking && now - o.AgentsAt >= (o.Agents.Count > 0 ? 0.1 : 0.4))
         {
             o.AgentsLooking = true;
             o.AgentsAt = now;
             Task.Run(AgentWindows.Look).ContinueWith(t => Post(() =>
             {
                 o.AgentsLooking = false;
-                if (_overview != o) return;
+                if (_overview != o || !AtRest(o)) return;
                 if (t.Status == TaskStatus.RanToCompletion) Seen(o, t.Result);
                 else Log.Write($"agents' cursors: {t.Exception?.InnerException?.Message}");
             }));
@@ -105,15 +108,18 @@ sealed partial class Engine
     {
         var window = page.Windows[i];
         var m = o.Agents.Find(a => !a.Gone && a.Cursor?.Window == window.Handle);
-        if (m?.Cursor?.Layer is not IntPtr layer) return;
-        // Over the window's picture: registered after it, and again whenever that one is.
-        if (o.AgentPictures.TryGetValue(window.Handle, out var p) && (p.Over != page.Thumbs[i] || p.Thumb.Window != layer))
+        if (m?.Cursor is not { } c) return;
+        // Over the window's picture: registered after it, and again whenever that one is or the
+        // window has moved.
+        if (o.AgentPictures.TryGetValue(window.Handle, out var p) && (p.Over != page.Thumbs[i] || p.Thumb.Window != c.Layer || !p.Frame.Equals(c.Frame)))
         {
             p.Thumb.Dispose();
             p = null;
         }
+        bool made = p == null;
         if (p == null)
-            o.AgentPictures[window.Handle] = p = new AgentPicture { Thumb = new Thumbnail(_overlay.Handle, layer, Native.Frame(window.Handle)), Over = page.Thumbs[i] };
+            o.AgentPictures[window.Handle] = p = new AgentPicture { Thumb = new Thumbnail(_overlay.Handle, c.Layer, c.Frame), Over = page.Thumbs[i], Frame = c.Frame };
+        if (made) Log.Write($"PROBE agent picture: valid {p.Thumb.Valid}, layer {c.Layer} frame {c.Frame} into {b}, opacity {opacity * m.Alpha:0.00}, clip {clip}");
         p.Thumb.Place((float)b.X, (float)b.Y, (float)b.W, (float)b.H, opacity * m.Alpha, clip);
         p.Placed = true;
     }

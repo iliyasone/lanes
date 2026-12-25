@@ -6,13 +6,18 @@ public static class AgentCursors
 {
     // Parts of one cursor (its arrow, the name beside it) lie within two cells of each other.
     const int Cell = 20;
-    // Darker than this is the end of a cursor's soft glow.
-    const uint Faint = 10;
+    // Darker than this is the end of a cursor's soft glow; at least this light, the cursor itself.
+    const uint Faint = 10, Bright = 64;
+    // An arrow with its glow is never this tall; the driver writes the agent's name right under
+    // the arrow, from this far below its top (both at 100% scaling).
+    const double Tallest = 44, NameFrom = 30;
 
     static uint Light(uint c) => Math.Max(c & 0xFF, Math.Max((c >> 8) & 0xFF, (c >> 16) & 0xFF));
 
-    // Where the cursors are in the picture, `width` pixels to a row; empty when none shows.
-    public static List<PixelRect> Find(ReadOnlySpan<uint> picture, int width)
+    // Where the cursors' arrows are in the picture, `width` pixels to a row, on a screen scaled by
+    // `scale`; empty when none shows. The name under an arrow, much wider than it, is left out:
+    // the arrow alone says where the agent works.
+    public static List<PixelRect> Find(ReadOnlySpan<uint> picture, int width, double scale = 1)
     {
         var found = new List<PixelRect>();
         if (width <= 0) return found;
@@ -50,9 +55,20 @@ public static class AgentCursors
                         next.Push(n);
                     }
             }
+            if (all.B - all.T > Tallest * scale) all = Arrow(picture, width, all, (int)(NameFrom * scale));
             found.Add(new PixelRect(all.L, all.T, all.R - all.L, all.B - all.T));
         }
         return found;
+    }
+
+    // The arrow at the top of a cursor with a name under it.
+    static (int L, int T, int R, int B) Arrow(ReadOnlySpan<uint> picture, int width, (int L, int T, int R, int B) all, int tall)
+    {
+        int l = all.R, r = all.L, b = Math.Min(all.B, all.T + tall);
+        for (int y = all.T; y < b; y++)
+            for (int x = all.L; x < all.R; x++)
+                if (Light(picture[y * width + x]) >= Bright) { l = Math.Min(l, x); r = Math.Max(r, x + 1); }
+        return l < r ? (l, all.T, r, b) : all;
     }
 
     // One cursor cut out of the picture, see-through again (premultiplied). Its colours are

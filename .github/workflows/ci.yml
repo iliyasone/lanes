@@ -67,7 +67,7 @@ jobs:
           Get-Content demo/log.txt -ErrorAction SilentlyContinue
           if (-not (Test-Path demo/4-overview-open.png)) { "screenshots missing"; exit 1 }
           if (-not (Select-String -Path demo/log.txt -Pattern 'click reached the window' -Quiet)) { "the overlay blocks clicks"; exit 1 }
-          if (@(Select-String -Path demo/log.txt -Pattern 'an agent works on desktop').Count -ne 2) { "an agent's cursor is not shown on both desktops it worked on"; exit 1 }
+          if (@(Select-String -Path demo/log.txt -Pattern "agent's cursor in .*: where it works").Count -ne 3) { "an agent's cursor is not shown where it works"; exit 1 }
           if (-not (Select-String -Path demo/log.txt -Pattern 'drag by keys: began, went to the desktop above, still held there, the window there got the file' -Quiet)) { "a dragged file does not go along with Win+Ctrl+arrows"; exit 1 }
       - name: Install and uninstall
         run: |

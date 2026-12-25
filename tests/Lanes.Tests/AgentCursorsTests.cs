@@ -25,11 +25,17 @@ public class AgentCursorsTests
         Assert.Equal(new PixelRect(95, 97, 24, 28), Assert.Single(AgentCursors.Find(p, W)));
     }
 
-    [Fact]
-    public void An_arrow_and_the_name_beside_it_are_one_cursor()
+    // The name is centred under the arrow, or pushed aside by the screen's edge.
+    [Theory]
+    [InlineData(100, 32, 1)]
+    [InlineData(2, 0, 1)]
+    [InlineData(374, 240, 1)]
+    [InlineData(200, 100, 1.5)]
+    public void The_name_under_an_arrow_does_not_move_it(int x, int name, double scale)
     {
-        var p = Picture((100, 100, 24, 28, 0xFFFF8A3D), (140, 130, 90, 20, 0xFFFFFFFF));
-        Assert.Equal(new PixelRect(100, 100, 130, 50), Assert.Single(AgentCursors.Find(p, W)));
+        int S(int v) => (int)(v * scale);
+        var p = Picture((x, 100, S(24), S(30), 0xFFFF8A3D), (name, 100 + S(32), 160, S(28), 0xFFC06020));
+        Assert.Equal(new PixelRect(x, 100, S(24), S(30)), Assert.Single(AgentCursors.Find(p, W, scale)));
     }
 
     [Fact]
