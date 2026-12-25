@@ -126,8 +126,8 @@ are on, in the middle: what is above and below you reads at a glance.
 **Agents at work.** An agent that works in your windows through
 [Cua Driver](https://github.com/trycua/cua) has a cursor of its own. The overview shows it on
 the picture of the desktop the agent works on, moving as the agent moves it, and on the window
-itself when that desktop's windows are the ones spread out. It goes a few seconds after the agent
-stops, when the driver hides it.
+itself when that desktop's windows are the ones spread out. It goes about 15 seconds after the
+agent's last move, when the driver hides it.
 
 ![An agent's orange cursor on the desktop it works on](docs/screenshots/4e-agent-cursor.png)
 
