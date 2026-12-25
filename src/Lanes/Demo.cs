@@ -92,7 +92,6 @@ static class Demo
                     worker.Work(form.Handle, new Point(form.Left + form.Width * 3 / 5, form.Top + form.Height / 2));
                     await Task.Delay(1500);
                     engine.Screenshot(Path.Combine(dir, shot));
-                    Log.Write("PROBE " + string.Join("; ", AgentWindows.Look().Select(c => $"{c.At} in {Native.WindowText(c.Window)}")));
                     await Seen(shot, title == "Agent" ? agent : editor, title == "Editor" ? title : null);
                 }
             }

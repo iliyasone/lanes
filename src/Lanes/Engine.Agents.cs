@@ -116,10 +116,8 @@ sealed partial class Engine
             p.Thumb.Dispose();
             p = null;
         }
-        bool made = p == null;
         if (p == null)
             o.AgentPictures[window.Handle] = p = new AgentPicture { Thumb = new Thumbnail(_overlay.Handle, c.Layer, c.Frame), Over = page.Thumbs[i], Frame = c.Frame };
-        if (made) Log.Write($"PROBE agent picture: valid {p.Thumb.Valid}, layer {c.Layer} frame {c.Frame} into {b}, opacity {opacity * m.Alpha:0.00}, clip {clip}");
         p.Thumb.Place((float)b.X, (float)b.Y, (float)b.W, (float)b.H, opacity * m.Alpha, clip);
         p.Placed = true;
     }
