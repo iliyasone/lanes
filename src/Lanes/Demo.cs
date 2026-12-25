@@ -83,6 +83,20 @@ static class Demo
             await Task.Delay(1200);
             engine.Screenshot(Path.Combine(dir, "4-overview-open.png"));
 
+            // An agent at work on another desktop, then in a window of this one.
+            using (var worker = new DemoAgent())
+            {
+                foreach (var (title, shot) in new[] { ("Agent", "4e-agent-cursor.png"), ("Editor", "4f-agent-here.png") })
+                {
+                    var form = Application.OpenForms.Cast<Form>().First(f => f.Text == title);
+                    worker.Work(form.Handle, new Point(form.Left + form.Width * 3 / 5, form.Top + form.Height / 2));
+                    await Task.Delay(1500);
+                    engine.Screenshot(Path.Combine(dir, shot));
+                }
+            }
+            await Task.Delay(900);
+            engine.Screenshot(Path.Combine(dir, "4g-agent-gone.png"));
+
             // The pointer over a window: its shadow grows and deepens, still right under it.
             var (_, shown) = await engine.OverviewLayout();
             var editorBox = shown.First(w => w.Title == "Editor").Rect;

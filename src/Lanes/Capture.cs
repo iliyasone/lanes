@@ -155,6 +155,31 @@ static class Capture
         return p;
     }
 
+    public delegate void OnPixels(ReadOnlySpan<uint> pixels, int width);
+
+    // A see-through window's own picture, handed to `use` on black.
+    public static void OnBlack(IntPtr window, int w, int h, OnPixels use)
+    {
+        if (w <= 0 || h <= 0 || IsHungAppWindow(window)) return;
+        IntPtr screen = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(screen);
+        var bi = new BITMAPINFOHEADER { Size = Marshal.SizeOf<BITMAPINFOHEADER>(), Width = w, Height = -h, Planes = 1, BitCount = 32 };
+        IntPtr dib = CreateDIBSection(mem, ref bi, 0, out IntPtr bits, IntPtr.Zero, 0);
+        try
+        {
+            if (dib == IntPtr.Zero || bits == IntPtr.Zero) return;
+            IntPtr old = SelectObject(mem, dib);
+            bool drawn = PrintWindow(window, mem, 2 /* PW_RENDERFULLCONTENT */);
+            SelectObject(mem, old);
+            unsafe { if (drawn) use(new ReadOnlySpan<uint>((void*)bits, w * h), w); }
+        }
+        finally
+        {
+            if (dib != IntPtr.Zero) DeleteObject(dib);
+            DeleteDC(mem);
+            ReleaseDC(IntPtr.Zero, screen);
+        }
+    }
+
     // Draws these windows over `p` (a picture of `monitor`), back to front.
     public static void DrawWindows(Pixels p, IReadOnlyList<AppWindow> windows, RECT monitor)
     {

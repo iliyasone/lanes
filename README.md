@@ -123,6 +123,14 @@ are on, in the middle: what is above and below you reads at a glance.
   go there (the overview zooms into it); **click +** for a new desktop at the end of your lane.
 - **Esc**, a click on empty space or **three fingers down** close it.
 
+**Agents at work.** An agent that works in your windows through
+[Cua Driver](https://github.com/trycua/cua) has a cursor of its own. The overview shows it on
+the picture of the desktop the agent works on, moving as the agent moves it, and on the window
+itself when that desktop's windows are the ones spread out. It goes a few seconds after the agent
+stops, when the driver hides it.
+
+![An agent's orange cursor on the desktop it works on](docs/screenshots/4e-agent-cursor.png)
+
 The icons on your desktop stay where they are as the fingers start and fade as the overview
 opens.
 
@@ -270,6 +278,8 @@ click it.
   the same undocumented interface the Settings app uses. If a future Windows breaks that,
   open Settings → Touchpad once and Windows reloads them.
 - Windows' own Task View still sees one row of desktops.
+- With several agents at work at once in windows that overlap, all their cursors may show on the
+  desktop of the front one: their driver draws them in one window.
 - A window that is on every desktop ("Show this window on all desktops") gets its shadow back
   a moment after each switch.
 - The taskbar button of an app with several windows cannot be dragged to another place: Lanes
@@ -307,6 +317,9 @@ click it.
   `BrightnessKeys.cs` takes F1 and F2 from the same keyboard hook and sets the screen's
   brightness through WMI, with `Dark.cs` for the step below Windows' lowest; `Brightness.cs` in
   `Lanes.Core` has the steps.
+  `AgentWindows.cs` finds the agents' cursors in the driver's own see-through window, which it
+  keeps right over the window its agent works in, and `Engine.Agents.cs` shows them in the
+  overview; `AgentCursors.cs` in `Lanes.Core` picks them out of its picture.
   `AltTab.cs` is Alt+Tab, on a thread of its own: it takes its keys from the Win+Tab
   keyboard hook (`WinTab.cs`, which also takes Win+Ctrl+arrows), keeps the order apps were used in from a WinEvent hook, and
   draws its row of icons; `AppSwitch.cs` in `Lanes.Core` orders and groups the apps.
