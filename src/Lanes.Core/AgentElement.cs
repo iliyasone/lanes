@@ -48,27 +48,31 @@ public sealed class AgentSnapshot
             }
             return null;
         }
+        // Count identities independently of click eligibility. A disabled
+        // sibling can become enabled and take the position of a deleted row.
+        var seen = new Dictionary<AgentElement, string?>();
         foreach (var (i, row) in rows)
         {
-            string? token = (string?)row["element_token"];
-            if (token == null || token != $"{state["snapshot_id"]}:{i}" || (bool?)row["enabled"] != true ||
-                (bool?)row["is_password"] == true) continue;
             if (TopLevelDocument(row) is not { } document) continue;
+            string? token = (string?)row["element_token"];
+            if (token != $"{state["snapshot_id"]}:{i}" || (bool?)row["enabled"] != true ||
+                (bool?)row["is_password"] == true) token = null;
             string? role = (string?)row["role"];
-            if (role == "Edit") { snapshot._edit.Add(token); continue; }
-            // A filtered tree can omit siblings. Never infer a child action from its group.
+            if (role == "Edit" && token != null) { snapshot._edit.Add(token); continue; }
             if (role is not ("Button" or "Text" or "Hyperlink") ||
-                (string?)row["label"] is not { Length: > 0 } label || row["frame"] is not JsonObject f) continue;
+                (string?)row["label"] is not { Length: > 0 } label) continue;
             string? link = role == "Hyperlink" ? (string?)row["value"] : null;
             if (role == "Hyperlink" && string.IsNullOrEmpty(link)) continue;
+            var identity = new AgentElement(document, label, link);
+            if (!seen.TryAdd(identity, token))
+            {
+                if (seen[identity] is { } first) snapshot._click.Remove(first);
+                continue;
+            }
+            if (token == null || row["frame"] is not JsonObject f) continue;
             var frame = new AgentFrame((int)f["x"]!, (int)f["y"]!, (int)f["w"]!, (int)f["h"]!);
-            if (frame.W > 0 && frame.H > 0) snapshot._click[token] = new(document, label, link, frame);
+            if (frame.W > 0 && frame.H > 0) snapshot._click[token] = identity with { Frame = frame };
         }
-        // Require uniqueness both now and at invocation. If a row disappears,
-        // its neighbor can inherit the same label and screen position.
-        foreach (var group in snapshot._click.GroupBy(p => p.Value.ForLookup()))
-            if (group.Count() > 1)
-                foreach (var item in group) snapshot._click.Remove(item.Key);
         return snapshot;
     }
 

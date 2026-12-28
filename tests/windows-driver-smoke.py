@@ -311,6 +311,22 @@ def exercise(exe, config):
         assert call(driver, "tools/call", {"name":"lanes_invoke","arguments":wrong_page}, check=False)["isError"]
         assert "own token from get_window_state" in click_error(stale)
         print("Dropped stale page snapshots after observations and native calls", flush=True)
+
+        stale = observe_page()
+        other_session = session + "-batch"
+        try:
+            read = dict(target, session=other_session, steps=[{"wait_for": {"text": "missing-test-label", "gone": True}}])
+            call(driver, "tools/call", {"name":"run_steps","arguments":read})
+            # Bring only the disposable frame back. The user stays put.
+            lanes("move_window", **browser, from_id=dest, to_id=desktops[current])
+            assert "on the current desktop" in click_error(stale)
+            local = observe_page()
+            assert "on the current desktop" in click_error(dict(local, session=other_session))
+            assert "on the current desktop" not in click_error(observe_page())
+            assert gui.GetWindowText(frame) == "Lanes input test"
+            print("Required a fresh local Chromium token in the same session", flush=True)
+        finally:
+            call(driver, "tools/call", {"name":"end_session","arguments":{"session":other_session}})
         assert screen["background_apps"] == ["test"]
         program = pathlib.Path(json.loads(config.read_text())["test"]["path"])
         mutex = win32event.CreateMutex(None, True, "Local\\Lanes.Launch." + program.stem.upper())

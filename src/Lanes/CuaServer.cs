@@ -21,7 +21,7 @@ sealed class CuaServer : IDisposable
     readonly StreamWriter _output;
     // Only the latest read of a window can authorize a click, even when two
     // agents on this connection observe and act on it in different sessions.
-    readonly Dictionary<AgentTarget, (string Session, Guid Desktop, IntPtr Renderer, AgentSnapshot Snapshot)> _pages = new();
+    readonly Dictionary<AgentTarget, (string Session, Guid Desktop, IntPtr Renderer, AgentSnapshot? Snapshot, string? LocalId)> _pages = new();
 
     public CuaServer(StreamWriter output, bool grantProfile)
     {
@@ -125,10 +125,23 @@ sealed class CuaServer : IDisposable
                             if (element != null) return Invoke(request, args, window, desktop.Value, element, previous.Renderer);
                         }
                     }
-                    else if (reading == null)
+                    else if (reading != null)
+                    {
+                        currentOnly = true;
+                        desktop = Desktops.WindowDesktop(h);
+                    }
+                    else
                     {
                         if (previous.Snapshot != null)
                             return Error(request, "The user entered the target desktop. Refresh get_window_state.");
+                        // Cua can retain a token after Lanes drops its tree.
+                        // Only pass a token through after a direct local read.
+                        var action = name == "run_steps" ? AgentInput.SingleStep(args).Args : args;
+                        if (action["element_token"] is { } token &&
+                            (previous.LocalId is not { Length: > 0 } id || session != previous.Session ||
+                             previous.Desktop != Desktops.WindowDesktop(h) ||
+                             !token.GetValue<string>().StartsWith(id + ":", StringComparison.Ordinal)))
+                            return Error(request, "Read get_window_state on the current desktop before using a Chromium token.");
                         currentOnly = true;
                     }
                 }
@@ -176,14 +189,17 @@ sealed class CuaServer : IDisposable
         finally { guard?.Dispose(); }
 
         if (reply?["result"] is not JsonObject result) return reply;
-        if (reading is { } read && desktop is { } source && renderer != IntPtr.Zero &&
-            AgentPage.ObservedRenderer(read) == renderer && result["structuredContent"] is JsonObject snapshot &&
+        if (reading is { } read && desktop is { } source &&
+            (currentOnly || renderer != IntPtr.Zero && AgentPage.ObservedRenderer(read) == renderer) &&
+            result["structuredContent"] is JsonObject snapshot &&
             (uint?)snapshot["pid"] == read.Pid && (long?)snapshot["window_id"] == read.Window)
         {
             try
             {
                 if (_pages.Count >= 16) _pages.Remove(_pages.Keys.First());
-                _pages[read] = (session, source, renderer, AgentSnapshot.Read(snapshot, args["query"] != null));
+                _pages[read] = currentOnly
+                    ? (session, source, renderer, null, (string?)snapshot["snapshot_id"])
+                    : (session, source, renderer, AgentSnapshot.Read(snapshot, args["query"] != null), null);
             }
             catch (Exception) { /* A partial tree remains readable, but cannot authorize a click. */ }
         }

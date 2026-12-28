@@ -60,8 +60,12 @@ public class AgentSnapshotTests
         Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", args, snapshot));
     }
 
-    [Fact]
-    public void RemovingOrReorderingRowsCannotMakeObservedDuplicatesUnique()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("enabled")]
+    [InlineData("element_token")]
+    [InlineData("frame")]
+    public void RemovingOrReorderingRowsCannotMakeObservedDuplicatesUnique(string? missing)
     {
         var tree = JsonNode.Parse("""
             {"snapshot_id":"row","elements_complete":true,"elements":[
@@ -71,10 +75,15 @@ public class AgentSnapshotTests
                 {"element_index":2,"parent_index":0,"role":"Button","enabled":true,"element_token":"row:2",
                  "label":"Delete","frame":{"x":1,"y":40,"w":80,"h":20}}]}
             """)!.AsObject();
-        var observed = AgentSnapshot.Read(tree);
         var rows = tree["elements"]!.AsArray();
+        var second = rows[2]!.AsObject();
+        var replacement = second.DeepClone();
+        if (missing == "enabled") second["enabled"] = false;
+        else if (missing != null) second.Remove(missing);
+        var observed = AgentSnapshot.Read(tree);
+        rows[2] = replacement;
         rows.RemoveAt(1);
-        rows[1]!["frame"]!["y"] = 10;
+        replacement["frame"]!["y"] = 10;
         var click = new JsonObject { ["element_token"] = "row:1" };
         Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", click, observed));
         click["element_token"] = "row:2";
