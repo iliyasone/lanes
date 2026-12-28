@@ -129,14 +129,16 @@ sealed class CuaServer : IDisposable
                     {
                         if (previous.Snapshot != null)
                             return Error(request, "The user entered the target desktop. Refresh get_window_state.");
-                        if (name == "run_steps") AgentSnapshot.SingleStep(args);
                         currentOnly = true;
                     }
                 }
                 if (plan.Target is { } target)
+                {
                     guard = BackgroundWindow.Acquire(target, expected: desktop, currentOnly: currentOnly);
+                    if (name == "run_steps" && (currentOnly || guard != null)) AgentInput.SingleStep(args);
+                }
             }
-            catch (Exception ex) { return Error(request, ex.Message); }
+            catch (Exception ex) { guard?.Dispose(); return Error(request, ex.Message); }
         }
 
         JsonObject reply;
@@ -191,7 +193,8 @@ sealed class CuaServer : IDisposable
                 }
                 tool["description"] = nameOfTool switch
                 {
-                    "run_steps" => Guidance + "Run ordered {tool, args} steps. Add observe:{} for changes. " +
+                    "run_steps" => Guidance + "Use one immediate {tool, args} step on another desktop or in Chromium. " +
+                        "Add observe:{} for changes. " +
                         "Use element_token from get_window_state. Automatic foreground retries are off.",
                     "launch_app" => "May interrupt the user even if minimized. Use lanes_layout and lanes_launch " +
                         "for background work. Only launch directly if the user asked for visible control.",

@@ -84,7 +84,8 @@ static class AppWindows
         if (GetWindow(h, GW_OWNER) != IntPtr.Zero && (ex & WS_EX_APPWINDOW) == 0) return false;
         // A window that never takes focus is something over the apps (a dictation pill, an
         // on-screen keyboard), not one of them.
-        if ((ex & WS_EX_NOACTIVATE) != 0) return false;
+        // Keep an app in the overview and Alt+Tab during temporary background input.
+        if ((ex & WS_EX_NOACTIVATE) != 0 && !BackgroundWindow.IsHeld(h)) return false;
         return GetWindowTextLength(h) > 0 && !IsShellClass(h);
     }
 

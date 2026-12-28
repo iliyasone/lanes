@@ -20,7 +20,9 @@ static class AgentDesktops
             {
                 var ids = Desktops.All();
                 var current = Desktops.Current;
-                var layout = AgentLayout.Read(File.ReadAllText(FileName), ids, current);
+                using var file = new FileStream(FileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(file);
+                var layout = AgentLayout.Read(reader.ReadToEnd(), ids, current);
                 if (current == Desktops.Current && ids.SequenceEqual(Desktops.All())) return layout;
                 throw new InvalidDataException("Desktops changed while reading.");
             }
@@ -49,7 +51,7 @@ static class AgentDesktops
             {
                 window_id = hwnd.ToInt64(), pid, app = process,
                 desktop = pinned ? null : desk?.Number, pinned,
-                foreground = hwnd == foreground, minimized = IsIconic(hwnd),
+                foreground = hwnd == foreground, minimized = IsIconic(hwnd), busy = BackgroundWindow.IsHeld(hwnd),
                 title = includeTitles ? WindowText(hwnd) : null
             });
         }
@@ -71,8 +73,8 @@ static class AgentDesktops
             || GetWindowThreadProcessId(hwnd, out uint owner) == 0 || owner != pid
             || !AppWindows.IsAppKind(hwnd) || Desktops.WindowDesktop(hwnd) != source)
             throw new InvalidOperationException("The target window changed. Read the map again.");
-        if (hwnd == GetForegroundWindow() || !Desktops.CanMove(hwnd))
-            throw new InvalidOperationException("The window is active, pinned or unavailable.");
+        if (hwnd == GetForegroundWindow() || BackgroundWindow.IsHeld(hwnd) || !Desktops.CanMove(hwnd))
+            throw new InvalidOperationException("The window is active, busy, pinned or unavailable.");
     }
 
     public static object Move(IntPtr hwnd, uint pid, Guid source, Guid destination)

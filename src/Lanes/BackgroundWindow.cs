@@ -96,11 +96,20 @@ sealed class BackgroundWindow : IDisposable
     public bool Holds(IntPtr hwnd) =>
         !_done && !_worker.HasExited && GetProp(hwnd, Marker) == (IntPtr)_worker.Id && !IsWindowEnabled(hwnd);
 
+    internal static bool IsHeld(IntPtr h) => GetProp(h, Marker) != IntPtr.Zero;
+
+    // Installation stops processes named Lanes, which can include the stdio
+    // server. Its helper must live through EOF to undo every temporary change.
+    internal static Mutex ReserveProcess(int pid, out bool available) =>
+        new(false, $@"Global\Lanes.WindowGuard.{pid}", out available);
+
     public static int Guard(string pidArg, string hwndArg, string desktopArg, string childArg)
     {
         using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
         try
         {
+            using var reservation = ReserveProcess(Environment.ProcessId, out bool available);
+            if (!available) throw new InvalidOperationException("Guard process is stopping.");
             uint pid = uint.Parse(pidArg);
             IntPtr h = (IntPtr)long.Parse(hwndArg);
             Guid source = Guid.Parse(desktopArg);

@@ -162,6 +162,11 @@ def exercise(exe, config):
             assert not gui.IsWindowEnabled(h) and not gui.IsWindowEnabled(button)
             assert gui.GetWindowLong(h, wc.GWL_EXSTYLE) & wc.WS_EX_NOACTIVATE
             assert gui.IsWindowEnabled(edit)
+            assert any(w["window_id"] == h and w["busy"] for w in lanes("layout")["windows"])
+            move = dict(target, from_id=dest, to_id=desktops[current])
+            assert call(driver, "tools/call", {"name":"lanes_move_window","arguments":move}, check=False)["isError"]
+            reservation = win32event.OpenMutex(wc.SYNCHRONIZE, False, "Global\\Lanes.WindowGuard.%d" % guard.pid)
+            reservation.Close()
             busy = start(exe, "--background-window", str(child.pid), str(h), dest, str(button))
             assert "in progress" in busy.communicate(timeout=4)[0] and busy.returncode != 0
         finally:
@@ -211,6 +216,10 @@ def exercise(exe, config):
         style = gui.GetWindowLong(root, wc.GWL_EXSTYLE)
         tool("get_window_state", **target, include_screenshot=True)
         step = {"tool": "click", "args": {"x": 260, "y": 156}}
+        delayed = dict(target, session=session, steps=[step, step], delay_ms=1000)
+        refusal = call(driver, "tools/call", {"name":"run_steps","arguments":delayed}, check=False)
+        assert refusal["isError"] and "one immediate action" in str(refusal["content"])
+        assert gui.GetWindowText(root) == "Lanes input test" and gui.IsWindowEnabled(root)
         result = tool("run_steps", **target, steps=[step], observe={})
         notes = [x.get("text", "") for x in result["content"] if x["type"] == "text"]
         assert "Lanes background window: guarded." in notes, str(notes)[:300]
@@ -223,7 +232,7 @@ def exercise(exe, config):
         steps = [{"wait_for": {"text": "Example"}}, {"click": {"x": 260, "y": 156}}]
         current_batch = dict(pid=chromium.pid, window_id=frame, steps=steps, session=session)
         refusal = call(driver, "tools/call", {"name": "run_steps", "arguments": current_batch}, check=False)
-        assert refusal["isError"] and "one immediate Chromium action" in str(refusal["content"])
+        assert refusal["isError"] and "one immediate action" in str(refusal["content"])
         assert gui.GetWindowText(frame) == "Lanes input test"
         print("Rejected delayed Chromium input even on current desktop", flush=True)
         browser = {"pid": chromium.pid, "window_id": frame}
@@ -272,6 +281,9 @@ def exercise(exe, config):
             page = dict(pid=opened["pid"], window_id=handle, desktop_id=dest, label="Run")
             wrong = dict(page, document="https://example.org/other")
             assert call(driver, "tools/call", {"name":"lanes_invoke","arguments":wrong}, check=False)["isError"]
+            ambiguous = dict(page, document="https://example.org/", label="Duplicate")
+            reply = call(driver, "tools/call", {"name":"lanes_invoke","arguments":ambiguous}, check=False)
+            assert reply["isError"] and "More than one matching control" in str(reply["content"])
             assert gui.GetWindowText(handle) == "Hidden launch test"
             assert lanes("invoke", **page, document="https://example.org/")["delivery"] == "msaa"
             assert gui.GetWindowText(handle) == "Page action received" and gui.IsWindowEnabled(handle)

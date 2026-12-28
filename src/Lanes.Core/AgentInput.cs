@@ -25,6 +25,21 @@ public sealed record AgentInput(AgentTarget? Target, bool Foreground, bool HasWr
     static bool Foregrounds(JsonObject args) =>
         string.Equals(Text(args, "delivery_mode"), "foreground", StringComparison.OrdinalIgnoreCase);
 
+    // A swipe can release the guard while Cua is waiting between steps or
+    // resolving a role/name selector (up to three seconds by default).
+    public static (string Name, JsonObject Args) SingleStep(JsonObject args)
+    {
+        if (args["steps"] is JsonArray { Count: 1 } steps && steps[0] is JsonObject step &&
+            step["wait_for"] == null && step["expect"] == null)
+        {
+            string name = (string?)step["tool"] ?? step.First(p => p.Key != "timeout_ms").Key;
+            var action = step["args"] as JsonObject ?? step[name] as JsonObject ?? step;
+            if (action["role"] == null && action["name"] == null && action["nth"] == null)
+                return (name, action);
+        }
+        throw new InvalidOperationException("Send one immediate action per call. Observe separately.");
+    }
+
     static string? Text(JsonObject? obj, string name) =>
         obj?[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 

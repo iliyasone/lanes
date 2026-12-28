@@ -71,5 +71,5 @@ public class AgentSnapshotTests
     [InlineData("""{"tool":"click","name":"Confirm"}""")]
     public void ChromiumStepsCannotWaitForAnElementEvenOnTheCurrentDesktop(string step) =>
         Assert.Throws<InvalidOperationException>(() =>
-            AgentSnapshot.SingleStep(JsonNode.Parse("{\"steps\":[" + step + "]}")!.AsObject()));
+            AgentInput.SingleStep(JsonNode.Parse("{\"steps\":[" + step + "]}")!.AsObject()));
 }

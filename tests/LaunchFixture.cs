@@ -12,24 +12,26 @@ sealed class LaunchFixture : Form
     sealed class Node : AccessibleObject
     {
         readonly LaunchFixture owner;
-        readonly Node child;
-        readonly Node nested;
-        public Node(LaunchFixture form, int depth)
+        readonly Node[] children;
+        readonly string value;
+        public Node(LaunchFixture form, string id, params Node[] items)
         {
             owner = form;
-            if (depth < 2) child = new Node(form, 2);
-            // An iframe has an identical button. Only the outer one is in scope.
-            if (depth == 0) nested = new Node(form, 1);
+            value = id;
+            children = items;
         }
-        public override int GetChildCount() { return child == null ? 0 : nested == null ? 1 : 2; }
-        public override AccessibleObject GetChild(int i) { return i == 0 ? child : i == 1 ? nested : null; }
-        public override string Name { get { return child == null ? "Run" : "Sample"; } }
-        public override string Value { get { return child == null ? "" : nested == null ? "https://example.net/" : "https://example.org/"; } }
-        public override AccessibleRole Role { get { return child == null ? AccessibleRole.PushButton : AccessibleRole.Document; } }
-        public override string DefaultAction { get { return child == null ? "press" : ""; } }
+        bool Button { get { return children.Length == 0; } }
+        public override int GetChildCount() { return children.Length; }
+        public override AccessibleObject GetChild(int i) { return i >= 0 && i < children.Length ? children[i] : null; }
+        public override Rectangle Bounds { get { return new Rectangle(15, 15, 90, 20); } }
+        public override string Name { get { return !Button ? "Sample" : value == "Run" ? "Run" : "Duplicate"; } }
+        public override string Value { get { return Button ? "" : value; } }
+        public override AccessibleRole Role { get { return Button ? AccessibleRole.PushButton : AccessibleRole.Document; } }
+        public override string DefaultAction { get { return Button ? "press" : ""; } }
         public override void DoDefaultAction()
         {
-            if (owner.Text == "Hidden launch test") owner.Text = "Page action received";
+            if (value != "Run") owner.Text = value;
+            else if (owner.Text == "Hidden launch test") owner.Text = "Page action received";
             else owner.Text = "Unexpected input";
         }
     }
@@ -54,7 +56,10 @@ sealed class LaunchFixture : Form
     static Proc handler;
     void CreateDocument()
     {
-        var doc = new Node(this, 0);
+        // The iframe has its own Run. Two overlapping buttons look identical.
+        var doc = new Node(this, "https://example.org/", new Node(this, "Run"),
+            new Node(this, "https://example.net/", new Node(this, "Run")),
+            new Node(this, "First"), new Node(this, "Second"));
         handler = delegate(IntPtr h, int msg, IntPtr wp, IntPtr lp)
         {
             if (msg == 0x003d && unchecked((int)lp.ToInt64()) == -4) // WM_GETOBJECT, OBJID_CLIENT

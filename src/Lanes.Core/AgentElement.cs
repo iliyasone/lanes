@@ -60,29 +60,13 @@ public sealed class AgentSnapshot
         return snapshot;
     }
 
-    // A delayed batch can outlive a swipe even if it starts on the current
-    // desktop. Check every Chromium write in its own MCP call.
-    public static (string Name, JsonObject Args) SingleStep(JsonObject args)
-    {
-        if (args["steps"] is JsonArray { Count: 1 } steps && steps[0] is JsonObject step &&
-            step["wait_for"] == null && step["expect"] == null)
-        {
-            string name = (string?)step["tool"] ?? step.First(p => p.Key != "timeout_ms").Key;
-            var action = step["args"] as JsonObject ?? step[name] as JsonObject ?? step;
-            // Cua polls a role/name selector for up to three seconds by default.
-            if (action["role"] == null && action["name"] == null && action["nth"] == null)
-                return (name, action);
-        }
-        throw new InvalidOperationException("Send one immediate Chromium action per call. Observe separately.");
-    }
-
     // A null result means the original driver may send a strict background
     // value change or scroll. Unbound mouse input is never a fallback.
     public static AgentElement? Resolve(string name, JsonObject args, AgentSnapshot? snapshot)
     {
         const string Hint = "Use one page control from get_window_state (tree_format: elements), or lanes_invoke. " +
             "Off-desktop Chromium mouse input, browser chrome and keyboard shortcuts can activate the window.";
-        if (name == "run_steps") (name, args) = SingleStep(args);
+        if (name == "run_steps") (name, args) = AgentInput.SingleStep(args);
         if (name is "scroll" or "move_cursor") return null;
         if (snapshot == null || snapshot.Expired || (string?)args["element_token"] is not { } token)
             throw new InvalidOperationException(Hint);

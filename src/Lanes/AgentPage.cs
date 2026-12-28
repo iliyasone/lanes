@@ -71,10 +71,7 @@ static class AgentPage
             if (AccessibleChildren(e, 0, count, children, out int obtained) != 0 || obtained != count)
                 throw new InvalidOperationException("Page changed. Read the window again.");
             foreach (var item in children)
-            {
                 if (item is IAccessible child) Visit(child, depth + 1);
-                if (found != null && wanted.Frame != null) return;
-            }
         }
         Visit(page, 0);
         return found ?? throw new InvalidOperationException("No matching link or button. Refresh get_window_state.");
