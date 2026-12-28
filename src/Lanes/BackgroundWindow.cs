@@ -46,7 +46,8 @@ sealed class BackgroundWindow : IDisposable
 
     BackgroundWindow(Process worker) => _worker = worker;
 
-    public static BackgroundWindow? Acquire(AgentTarget target, IntPtr child = default, Guid? expected = null)
+    public static BackgroundWindow? Acquire(AgentTarget target, IntPtr child = default, Guid? expected = null,
+        bool currentOnly = false)
     {
         var h = (IntPtr)target.Window;
         if (!IsWindow(h) || GetWindowThreadProcessId(h, out uint pid) == 0 || pid != target.Pid)
@@ -60,6 +61,8 @@ sealed class BackgroundWindow : IDisposable
             if (expected.HasValue || child != IntPtr.Zero) throw new InvalidOperationException("The user entered the target desktop.");
             return null; // Leave same-desktop delivery to the driver.
         }
+        if (currentOnly)
+            throw new InvalidOperationException("Chromium left the current desktop. Refresh get_window_state.");
         if (layout.Find(desktop) is not { } d || d.Number == layout.CurrentDesktop)
             throw new InvalidOperationException("Unknown or changing window desktop.");
         var start = new ProcessStartInfo(Environment.ProcessPath!)

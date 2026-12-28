@@ -22,16 +22,30 @@ public sealed class AgentSnapshot
         if (state["elements"] is not JsonArray elements || elements.Count > 5000) return snapshot;
         var rows = elements.OfType<JsonObject>().ToDictionary(row => (int)row["element_index"]!);
         var children = rows.Values.Where(e => e["parent_index"] != null).ToLookup(e => (int)e["parent_index"]!);
+        string? TopLevelDocument(JsonObject node)
+        {
+            string? url = null;
+            for (int depth = 0; depth < 65; depth++)
+            {
+                if ((string?)node["role"] == "Document")
+                {
+                    // The renderer lookup addresses the outer document only.
+                    // Even a same-URL frame has a separate control tree.
+                    if (url != null || (string?)node["value"] is not { Length: > 0 } value) return null;
+                    url = value;
+                }
+                if ((int?)node["parent_index"] is not int parent) return url;
+                if (!rows.TryGetValue(parent, out var up)) return null;
+                node = up;
+            }
+            return null;
+        }
         foreach (var (i, row) in rows)
         {
             string? token = (string?)row["element_token"];
             if (token == null || token != $"{state["snapshot_id"]}:{i}" || (bool?)row["enabled"] != true ||
                 (bool?)row["is_password"] == true) continue;
-            var ancestor = row;
-            int depth = 0;
-            while ((string?)ancestor["role"] != "Document" && (int?)ancestor["parent_index"] is int parent &&
-                ++depth < 65 && rows.TryGetValue(parent, out var up)) ancestor = up;
-            if ((string?)ancestor["role"] != "Document" || (string?)ancestor["value"] is not { Length: > 0 } document) continue;
+            if (TopLevelDocument(row) is not { } document) continue;
             string? role = (string?)row["role"];
             if (role == "Edit") { snapshot._edit.Add(token); continue; }
             var item = row;
@@ -48,10 +62,17 @@ public sealed class AgentSnapshot
 
     // A delayed batch can outlive a swipe even if it starts on the current
     // desktop. Check every Chromium write in its own MCP call.
-    public static JsonObject SingleStep(JsonObject args)
+    public static (string Name, JsonObject Args) SingleStep(JsonObject args)
     {
         if (args["steps"] is JsonArray { Count: 1 } steps && steps[0] is JsonObject step &&
-            step["wait_for"] == null && step["expect"] == null) return step;
+            step["wait_for"] == null && step["expect"] == null)
+        {
+            string name = (string?)step["tool"] ?? step.First(p => p.Key != "timeout_ms").Key;
+            var action = step["args"] as JsonObject ?? step[name] as JsonObject ?? step;
+            // Cua polls a role/name selector for up to three seconds by default.
+            if (action["role"] == null && action["name"] == null && action["nth"] == null)
+                return (name, action);
+        }
         throw new InvalidOperationException("Send one immediate Chromium action per call. Observe separately.");
     }
 
@@ -61,12 +82,7 @@ public sealed class AgentSnapshot
     {
         const string Hint = "Use one page control from get_window_state (tree_format: elements), or lanes_invoke. " +
             "Off-desktop Chromium mouse input, browser chrome and keyboard shortcuts can activate the window.";
-        if (name == "run_steps")
-        {
-            var step = SingleStep(args);
-            name = (string?)step["tool"] ?? step.First(p => p.Key != "timeout_ms").Key;
-            args = step["args"] as JsonObject ?? step[name] as JsonObject ?? step;
-        }
+        if (name == "run_steps") (name, args) = SingleStep(args);
         if (name is "scroll" or "move_cursor") return null;
         if (snapshot == null || snapshot.Expired || (string?)args["element_token"] is not { } token)
             throw new InvalidOperationException(Hint);

@@ -226,6 +226,31 @@ def exercise(exe, config):
         assert refusal["isError"] and "one immediate Chromium action" in str(refusal["content"])
         assert gui.GetWindowText(frame) == "Lanes input test"
         print("Rejected delayed Chromium input even on current desktop", flush=True)
+        browser = {"pid": chromium.pid, "window_id": frame}
+        lanes("move_window", **browser, from_id=desktops[current], to_id=dest)
+
+        def observe_page():
+            tree = tool("get_window_state", **browser, tree_format="elements",
+                        include_screenshot=False)["structuredContent"]
+            # A mismatched revision gives a distinct refusal only if a tree is
+            # cached. This token can't trigger input on the disposable window.
+            return dict(browser, session=session, ui_tree_revision=tree["ui_tree_revision"] + 1,
+                        element_token=tree["snapshot_id"] + ":0")
+
+        def click_error(args):
+            response = call(driver, "tools/call", {"name":"click","arguments":args}, check=False)
+            assert response["isError"]
+            return str(response["content"])
+
+        assert "stale_revision" in click_error(observe_page())
+        stale = observe_page()
+        tool("run_steps", **browser, steps=[{"wait_for": {"text": "missing-test-label", "gone": True}}], observe={})
+        assert "Use one page control" in click_error(stale)
+        stale = observe_page()
+        wrong_page = dict(browser, desktop_id=dest, label="Missing", document="https://example.net/")
+        assert call(driver, "tools/call", {"name":"lanes_invoke","arguments":wrong_page}, check=False)["isError"]
+        assert "Use one page control" in click_error(stale)
+        print("Dropped stale page snapshots after observations and native calls", flush=True)
         assert screen["background_apps"] == ["test"]
         program = pathlib.Path(json.loads(config.read_text())["test"]["path"])
         mutex = win32event.CreateMutex(None, True, "Local\\Lanes.Launch." + program.stem.upper())

@@ -96,6 +96,7 @@ sealed class CuaServer : IDisposable
         BackgroundWindow? guard = null;
         AgentTarget? reading = null;
         Guid? desktop = null;
+        bool currentOnly = false;
         if (name != "")
         {
             try
@@ -124,11 +125,16 @@ sealed class CuaServer : IDisposable
                             if (element != null) return Invoke(request, args, window, desktop.Value, element);
                         }
                     }
-                    else if (previous.Snapshot != null && reading == null)
-                        return Error(request, "The user entered the target desktop. Refresh get_window_state.");
-                    else if (name == "run_steps") AgentSnapshot.SingleStep(args);
+                    else if (reading == null)
+                    {
+                        if (previous.Snapshot != null)
+                            return Error(request, "The user entered the target desktop. Refresh get_window_state.");
+                        if (name == "run_steps") AgentSnapshot.SingleStep(args);
+                        currentOnly = true;
+                    }
                 }
-                if (plan.Target is { } target) guard = BackgroundWindow.Acquire(target, expected: desktop);
+                if (plan.Target is { } target)
+                    guard = BackgroundWindow.Acquire(target, expected: desktop, currentOnly: currentOnly);
             }
             catch (Exception ex) { return Error(request, ex.Message); }
         }
@@ -136,6 +142,11 @@ sealed class CuaServer : IDisposable
         JsonObject reply;
         try
         {
+            // A batch can observe windows other than its action target. An
+            // indirect observation can revise the driver's tree without giving
+            // us a replacement token set. Require another direct read.
+            if (name is "run_steps" or "verify_state" or "get_accessibility_tree" ||
+                name == "get_window_state" && reading == null) _pages.Clear();
             _driver.StandardInput.WriteLine(request.ToJsonString());
             _driver.StandardInput.Flush();
             if (request["id"] == null) return null;

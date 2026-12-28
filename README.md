@@ -279,9 +279,9 @@ With Cua, supply both window identifiers for input and use one window per
 `run_steps` batch. For Chromium, send one action per call, even on the current
 desktop, so that a swipe during a wait can't strand the rest of a batch on
 another desktop. For off-desktop Chromium, read `get_window_state` with
-`tree_format: "elements"` and click one page token at a time. A click uses the
-same accessibility path as `lanes_invoke`. A fresh tree is required after
-an action. A coordinate click, address bar edit or keyboard shortcut can
+`tree_format: "elements"` and click one top-level page token at a time. A click
+uses the same accessibility path as `lanes_invoke`. Read a fresh tree after
+an action or batch observation. A coordinate click, address bar edit or keyboard shortcut can
 activate the browser, so the adapter refuses these on another desktop.
 
 The adapter requests background delivery and rejects automatic foreground

@@ -16,7 +16,12 @@ public class AgentSnapshotTests
            "frame":{"x":3,"y":4,"w":20,"h":15}},
           {"element_index":7,"parent_index":2,"role":"Edit","enabled":true,"is_password":true,"element_token":"s1:7"},
           {"element_index":8,"parent_index":2,"role":"Button","enabled":false,"label":"Disabled","element_token":"s1:8"},
-          {"element_index":9,"parent_index":9,"role":"Edit","enabled":true,"element_token":"s1:9"}
+          {"element_index":9,"parent_index":9,"role":"Edit","enabled":true,"element_token":"s1:9"},
+          {"element_index":10,"parent_index":2,"role":"Document","value":"https://example.org/"},
+          {"element_index":11,"parent_index":10,"role":"Hyperlink","enabled":true,"label":"Buy","value":"https://example.org/item",
+           "element_token":"s1:11","frame":{"x":1,"y":2,"w":10,"h":20}},
+          {"element_index":12,"parent_index":2,"role":"Document","value":"https://example.net/"},
+          {"element_index":13,"parent_index":12,"role":"Edit","enabled":true,"element_token":"s1:13"}
         ]}
         """)!.AsObject());
 
@@ -47,6 +52,8 @@ public class AgentSnapshotTests
     [InlineData("set_value", """{"element_token":"s1:7"}""")]
     [InlineData("set_value", """{"element_token":"s1:9"}""")]
     [InlineData("click", """{"element_token":"s2:4"}""")]
+    [InlineData("click", """{"element_token":"s1:11"}""")]
+    [InlineData("set_value", """{"element_token":"s1:13"}""")]
     [InlineData("click", """{"element_token":"s1:4","ui_tree_revision":16}""")]
     [InlineData("run_steps", """{"steps":[{"tool":"click","args":{"element_token":"s1:4","ui_tree_revision":16}}]}""")]
     [InlineData("click", """{"element_token":"s1:8"}""")]
@@ -57,4 +64,12 @@ public class AgentSnapshotTests
     [InlineData("run_steps", """{"steps":[{"click":{"element_token":"s1:4"},"expect":[{}]}]}""")]
     public void AmbiguousOrUnsafeClicksDoNotBecomePhysicalClicks(string tool, string args) =>
         Assert.Throws<InvalidOperationException>(() => Resolve(tool, args));
+
+    [Theory]
+    [InlineData("""{"click":{"role":"Button","name":"Confirm"}}""")]
+    [InlineData("""{"tool":"click","args":{"role":"Button","name":"Confirm"},"timeout_ms":10000}""")]
+    [InlineData("""{"tool":"click","name":"Confirm"}""")]
+    public void ChromiumStepsCannotWaitForAnElementEvenOnTheCurrentDesktop(string step) =>
+        Assert.Throws<InvalidOperationException>(() =>
+            AgentSnapshot.SingleStep(JsonNode.Parse("{\"steps\":[" + step + "]}")!.AsObject()));
 }
