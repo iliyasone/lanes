@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Lanes.Core;
 using static Lanes.Native;
 
 namespace Lanes;
@@ -56,6 +57,16 @@ static class AgentLaunch
             || !entry.Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(entry.Path))
             throw new InvalidOperationException("Select an installed app from background_apps in lanes_layout.");
         string executable = Path.GetFileNameWithoutExtension(entry.Path);
+        // Match the scope of the running-instance check across MCP processes.
+        using var gate = new Mutex(true, $@"Local\Lanes.Launch.{executable.ToUpperInvariant()}", out bool created);
+        if (!created) throw new InvalidOperationException("Another launch of this app is in progress.");
+        try { return Launch(entry, executable, to); }
+        finally { gate.ReleaseMutex(); }
+    }
+
+    static object Launch(Entry entry, string executable, AgentDesktop to)
+    {
+        Guid destination = to.Id;
         var running = Process.GetProcessesByName(executable);
         foreach (var existing in running) existing.Dispose();
         if (running.Length != 0)

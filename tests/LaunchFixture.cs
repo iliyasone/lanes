@@ -13,15 +13,18 @@ sealed class LaunchFixture : Form
     {
         readonly LaunchFixture owner;
         readonly Node child;
-        public Node(LaunchFixture form, bool document)
+        readonly Node nested;
+        public Node(LaunchFixture form, int depth)
         {
             owner = form;
-            if (document) child = new Node(form, false);
+            if (depth < 2) child = new Node(form, 2);
+            // An iframe has an identical button. Only the outer one is in scope.
+            if (depth == 0) nested = new Node(form, 1);
         }
-        public override int GetChildCount() { return child == null ? 0 : 1; }
-        public override AccessibleObject GetChild(int i) { return i == 0 ? child : null; }
+        public override int GetChildCount() { return child == null ? 0 : nested == null ? 1 : 2; }
+        public override AccessibleObject GetChild(int i) { return i == 0 ? child : i == 1 ? nested : null; }
         public override string Name { get { return child == null ? "Run" : "Sample"; } }
-        public override string Value { get { return child == null ? "" : "https://example.org/"; } }
+        public override string Value { get { return child == null ? "" : nested == null ? "https://example.net/" : "https://example.org/"; } }
         public override AccessibleRole Role { get { return child == null ? AccessibleRole.PushButton : AccessibleRole.Document; } }
         public override string DefaultAction { get { return child == null ? "press" : ""; } }
         public override void DoDefaultAction()
@@ -51,7 +54,7 @@ sealed class LaunchFixture : Form
     static Proc handler;
     void CreateDocument()
     {
-        var doc = new Node(this, true);
+        var doc = new Node(this, 0);
         handler = delegate(IntPtr h, int msg, IntPtr wp, IntPtr lp)
         {
             if (msg == 0x003d && unchecked((int)lp.ToInt64()) == -4) // WM_GETOBJECT, OBJID_CLIENT

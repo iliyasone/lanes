@@ -5,7 +5,7 @@ using Xunit;
 public class AgentSnapshotTests
 {
     static AgentSnapshot Snapshot() => AgentSnapshot.Read(JsonNode.Parse("""
-        {"snapshot_id":"s1","elements":[
+        {"snapshot_id":"s1","ui_tree_revision":17,"elements":[
           {"element_index":1,"role":"Edit","label":"Address","enabled":true,"element_token":"s1:1"},
           {"element_index":2,"role":"Document","value":"https://example.org/"},
           {"element_index":3,"parent_index":2,"role":"Edit","enabled":true,"element_token":"s1:3"},
@@ -27,10 +27,19 @@ public class AgentSnapshotTests
     public void NamedClicksRetainDocumentDestinationAndBounds()
     {
         Assert.Equal(new AgentElement("https://example.org/", "Buy", "https://example.org/item", new(1,2,10,20)),
-            Resolve("click", """{"element_token":"s1:4"}"""));
+            Resolve("click", """{"element_token":"s1:4","ui_tree_revision":17}"""));
         Assert.Equal(new AgentElement("https://example.org/", "Go", null, new(3,4,20,15)),
             Resolve("run_steps", """{"steps":[{"click":{"element_token":"s1:5"}}]}"""));
         Assert.Null(Resolve("run_steps", """{"steps":[{"tool":"set_value","args":{"element_token":"s1:3"}}]}"""));
+    }
+
+    [Fact]
+    public void RefuseMissingRevisionEvidenceBeforeTheNativeAction()
+    {
+        var state = AgentSnapshot.Read(JsonNode.Parse("""{"snapshot_id":"s1","elements":[]}""")!.AsObject());
+        var args = JsonNode.Parse("""{"element_token":"s1:4","ui_tree_revision":17}""")!.AsObject();
+        var error = Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", args, state));
+        Assert.Contains("stale_revision", error.Message);
     }
 
     [Theory]
@@ -38,6 +47,8 @@ public class AgentSnapshotTests
     [InlineData("set_value", """{"element_token":"s1:7"}""")]
     [InlineData("set_value", """{"element_token":"s1:9"}""")]
     [InlineData("click", """{"element_token":"s2:4"}""")]
+    [InlineData("click", """{"element_token":"s1:4","ui_tree_revision":16}""")]
+    [InlineData("run_steps", """{"steps":[{"tool":"click","args":{"element_token":"s1:4","ui_tree_revision":16}}]}""")]
     [InlineData("click", """{"element_token":"s1:8"}""")]
     [InlineData("click", """{"element_token":"s1:4","count":2}""")]
     [InlineData("click", """{"element_token":"s1:4","button":"right"}""")]

@@ -12,6 +12,7 @@ import threading
 import time
 import win32api
 import win32con as wc
+import win32event
 import win32gui as gui
 
 
@@ -45,7 +46,7 @@ def fixture():
 
     window = gui.WNDCLASS()
     window.hInstance = win32api.GetModuleHandle(None)
-    window.lpszClassName = "LanesInputTest"
+    window.lpszClassName = "Chrome_WidgetWin_33" if "--chromium" in sys.argv else "LanesInputTest"
     window.lpfnWndProc = messages
     cls = gui.RegisterClass(window)
     style = 0 if "--canvas" in sys.argv else wc.WS_EX_APPWINDOW
@@ -125,7 +126,7 @@ def run(exe):
 
 def exercise(exe, config):
     driver = open_driver(exe, dict(os.environ, LANES_AGENT_APPS=str(config)))
-    child = canvas = None
+    child = canvas = chromium = None
     session = "lanes-check-" + str(os.getpid())
 
     def tool(name, **args):
@@ -217,7 +218,23 @@ def exercise(exe, config):
         assert gui.GetWindowLong(root, wc.GWL_EXSTYLE) == style
         assert gui.GetForegroundWindow() != root and lanes("layout")["current_desktop"] == current
         print("Cua run_steps verified without WM_ACTIVATEAPP", flush=True)
+        chromium = start(sys.executable, str(pathlib.Path(__file__).resolve()), "--fixture", "--chromium")
+        frame = int(chromium.stdout.readline().split()[0])
+        steps = [{"wait_for": {"text": "Example"}}, {"click": {"x": 260, "y": 156}}]
+        current_batch = dict(pid=chromium.pid, window_id=frame, steps=steps, session=session)
+        refusal = call(driver, "tools/call", {"name": "run_steps", "arguments": current_batch}, check=False)
+        assert refusal["isError"] and "one immediate Chromium action" in str(refusal["content"])
+        assert gui.GetWindowText(frame) == "Lanes input test"
+        print("Rejected delayed Chromium input even on current desktop", flush=True)
         assert screen["background_apps"] == ["test"]
+        program = pathlib.Path(json.loads(config.read_text())["test"]["path"])
+        mutex = win32event.CreateMutex(None, True, "Local\\Lanes.Launch." + program.stem.upper())
+        try:
+            busy = call(driver, "tools/call", {"name":"lanes_launch","arguments":{"app":"test","to_id":dest}}, check=False)
+            assert busy["isError"] and "in progress" in str(busy["content"])
+        finally:
+            win32event.ReleaseMutex(mutex)
+            mutex.Close()
         opened = lanes("launch", app="test", to_id=dest)
         handle = opened["window_id"]
         try:
@@ -243,7 +260,7 @@ def exercise(exe, config):
                     break
                 time.sleep(.05)
     finally:
-        for process in [canvas, child]:
+        for process in [chromium, canvas, child]:
             if process:
                 process.stdin.close()
                 process.wait(5)

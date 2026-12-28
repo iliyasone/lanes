@@ -276,7 +276,9 @@ actions below need no browser extension, debugging port or extra browser.
    Accessibility. Verify the result before repeating an action.
 
 With Cua, supply both window identifiers for input and use one window per
-`run_steps` batch. For off-desktop Chromium, read `get_window_state` with
+`run_steps` batch. For Chromium, send one action per call, even on the current
+desktop, so that a swipe during a wait can't strand the rest of a batch on
+another desktop. For off-desktop Chromium, read `get_window_state` with
 `tree_format: "elements"` and click one page token at a time. A click uses the
 same accessibility path as `lanes_invoke`. A fresh tree is required after
 an action. A coordinate click, address bar edit or keyboard shortcut can

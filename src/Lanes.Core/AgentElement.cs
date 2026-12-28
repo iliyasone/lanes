@@ -12,11 +12,13 @@ public sealed class AgentSnapshot
     readonly Dictionary<string, AgentElement> _click = new();
     readonly HashSet<string> _edit = new();
     readonly long _created = Environment.TickCount64;
+    readonly ulong? _revision;
+    AgentSnapshot(ulong? revision) => _revision = revision;
     public bool Expired => Environment.TickCount64 - _created > 90_000;
 
     public static AgentSnapshot Read(JsonObject state)
     {
-        var snapshot = new AgentSnapshot();
+        var snapshot = new AgentSnapshot((ulong?)state["ui_tree_revision"]);
         if (state["elements"] is not JsonArray elements || elements.Count > 5000) return snapshot;
         var rows = elements.OfType<JsonObject>().ToDictionary(row => (int)row["element_index"]!);
         var children = rows.Values.Where(e => e["parent_index"] != null).ToLookup(e => (int)e["parent_index"]!);
@@ -44,6 +46,15 @@ public sealed class AgentSnapshot
         return snapshot;
     }
 
+    // A delayed batch can outlive a swipe even if it starts on the current
+    // desktop. Check every Chromium write in its own MCP call.
+    public static JsonObject SingleStep(JsonObject args)
+    {
+        if (args["steps"] is JsonArray { Count: 1 } steps && steps[0] is JsonObject step &&
+            step["wait_for"] == null && step["expect"] == null) return step;
+        throw new InvalidOperationException("Send one immediate Chromium action per call. Observe separately.");
+    }
+
     // A null result means the original driver may send a strict background
     // value change or scroll. Unbound mouse input is never a fallback.
     public static AgentElement? Resolve(string name, JsonObject args, AgentSnapshot? snapshot)
@@ -52,15 +63,15 @@ public sealed class AgentSnapshot
             "Off-desktop Chromium mouse input, browser chrome and keyboard shortcuts can activate the window.";
         if (name == "run_steps")
         {
-            if (args["steps"] is not JsonArray { Count: 1 } steps || steps[0] is not JsonObject step ||
-                step["wait_for"] != null || step["expect"] != null)
-                throw new InvalidOperationException(Hint);
+            var step = SingleStep(args);
             name = (string?)step["tool"] ?? step.First(p => p.Key != "timeout_ms").Key;
             args = step["args"] as JsonObject ?? step[name] as JsonObject ?? step;
         }
         if (name is "scroll" or "move_cursor") return null;
         if (snapshot == null || snapshot.Expired || (string?)args["element_token"] is not { } token)
             throw new InvalidOperationException(Hint);
+        if (args["ui_tree_revision"] != null && (ulong)args["ui_tree_revision"]! != snapshot._revision)
+            throw new InvalidOperationException("stale_revision. Refresh get_window_state.");
         if (name == "set_value" && snapshot._edit.Contains(token)) return null;
         if (name == "click" && (string?)args["button"] is null or "left" && (int?)args["count"] is null or 1 &&
             args["action"] == null && args["modifier"] == null && args["x"] == null && args["y"] == null &&

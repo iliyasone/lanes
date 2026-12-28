@@ -18,7 +18,9 @@ sealed class CuaServer : IDisposable
         "May change focus or desktop. Defaults to false. Never use as a fallback.";
     readonly Process _driver;
     readonly StreamWriter _output;
-    readonly Dictionary<(string Session, AgentTarget Target), (Guid Desktop, AgentSnapshot Snapshot)> _pages = new();
+    // Only the latest read of a window can authorize a click, even when two
+    // agents on this connection observe and act on it in different sessions.
+    readonly Dictionary<AgentTarget, (string Session, Guid Desktop, AgentSnapshot Snapshot)> _pages = new();
 
     public CuaServer(StreamWriter output, bool grantProfile)
     {
@@ -81,10 +83,15 @@ sealed class CuaServer : IDisposable
         var parameters = request["params"] as JsonObject;
         string name = method == "tools/call" ? (string?)parameters?["name"] ?? "" : "";
         var args = parameters?["arguments"] as JsonObject ?? new();
-        if (name.StartsWith("lanes_", StringComparison.Ordinal)) return AgentServer.Reply(request);
+        if (name.StartsWith("lanes_", StringComparison.Ordinal))
+        {
+            if (name is "lanes_invoke" or "lanes_move_window" or "lanes_control")
+                _pages.Remove(new AgentTarget((uint)args["pid"]!, (long)args["window_id"]!));
+            return AgentServer.Reply(request);
+        }
         string session = (string?)args["session"] ?? "";
         if (name == "end_session")
-            foreach (var key in _pages.Keys.Where(k => k.Session == session).ToArray()) _pages.Remove(key);
+            foreach (var key in _pages.Where(p => p.Value.Session == session).Select(p => p.Key).ToArray()) _pages.Remove(key);
 
         BackgroundWindow? guard = null;
         AgentTarget? reading = null;
@@ -95,14 +102,14 @@ sealed class CuaServer : IDisposable
             {
                 var plan = AgentInput.Plan(name, args);
                 if (plan.Error != null) return Error(request, plan.Error);
+                if (plan.Foreground) _pages.Clear();
                 if (name == "get_window_state" && args["pid"] != null && args["window_id"] != null &&
                     (bool?)args["include_accessibility_tree"] != false)
                     reading = new AgentTarget((uint)args["pid"]!, (long)args["window_id"]!);
                 if ((plan.Target ?? reading) is { } window &&
                     Native.ClassName((IntPtr)window.Window).StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal))
                 {
-                    var key = (session, window);
-                    _pages.Remove(key, out var previous);
+                    _pages.Remove(window, out var previous);
                     AgentDesktops.Read();
                     var h = (IntPtr)window.Window;
                     if (!Desktops.OnCurrent(h))
@@ -113,12 +120,13 @@ sealed class CuaServer : IDisposable
                         {
                             if (previous.Snapshot != null && previous.Desktop != desktop)
                                 return Error(request, "Target desktop changed. Refresh get_window_state.");
-                            var element = AgentSnapshot.Resolve(name, args, previous.Snapshot);
+                            var element = AgentSnapshot.Resolve(name, args, previous.Session == session ? previous.Snapshot : null);
                             if (element != null) return Invoke(request, args, window, desktop.Value, element);
                         }
                     }
                     else if (previous.Snapshot != null && reading == null)
                         return Error(request, "The user entered the target desktop. Refresh get_window_state.");
+                    else if (name == "run_steps") AgentSnapshot.SingleStep(args);
                 }
                 if (plan.Target is { } target) guard = BackgroundWindow.Acquire(target, expected: desktop);
             }
@@ -148,7 +156,7 @@ sealed class CuaServer : IDisposable
             try
             {
                 if (_pages.Count >= 16) _pages.Remove(_pages.Keys.First());
-                _pages[(session, read)] = (source, AgentSnapshot.Read(snapshot));
+                _pages[read] = (session, source, AgentSnapshot.Read(snapshot));
             }
             catch (Exception) { /* A partial tree remains readable, but cannot authorize a click. */ }
         }
