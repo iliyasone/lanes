@@ -61,13 +61,25 @@ public class AgentSnapshotTests
     }
 
     [Fact]
-    public void ReorderingRowsCannotMakeDuplicateButtonsUnique()
+    public void RemovingOrReorderingRowsCannotMakeObservedDuplicatesUnique()
     {
-        var first = new AgentElement("https://example.org/", "Delete", null, new(1, 10, 80, 20));
-        var second = first with { Frame = new(1, 40, 80, 20) };
-        var swapped = new[] { second with { Frame = first.Frame }, first with { Frame = second.Frame } };
-        Assert.Equal(2, swapped.Count(e => e.ForLookup() == first.ForLookup()));
-        Assert.NotEqual(first.Frame, swapped[1].Frame);
+        var tree = JsonNode.Parse("""
+            {"snapshot_id":"row","elements":[
+                {"element_index":0,"role":"Document","value":"https://example.org/"},
+                {"element_index":1,"parent_index":0,"role":"Button","enabled":true,"element_token":"row:1",
+                 "label":"Delete","frame":{"x":1,"y":10,"w":80,"h":20}},
+                {"element_index":2,"parent_index":0,"role":"Button","enabled":true,"element_token":"row:2",
+                 "label":"Delete","frame":{"x":1,"y":40,"w":80,"h":20}}]}
+            """)!.AsObject();
+        var observed = AgentSnapshot.Read(tree);
+        var rows = tree["elements"]!.AsArray();
+        rows.RemoveAt(1);
+        rows[1]!["frame"]!["y"] = 10;
+        var click = new JsonObject { ["element_token"] = "row:1" };
+        Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", click, observed));
+        click["element_token"] = "row:2";
+        Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", click, observed));
+        Assert.Equal("Delete", AgentSnapshot.Resolve("click", click, AgentSnapshot.Read(tree))?.Label);
     }
 
     [Fact]

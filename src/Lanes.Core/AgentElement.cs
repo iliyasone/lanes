@@ -60,6 +60,11 @@ public sealed class AgentSnapshot
             var frame = new AgentFrame((int)f["x"]!, (int)f["y"]!, (int)f["w"]!, (int)f["h"]!);
             if (frame.W > 0 && frame.H > 0) snapshot._click[token] = new(document, label, link, frame);
         }
+        // Require uniqueness both now and at invocation. If a row disappears,
+        // its neighbor can inherit the same label and screen position.
+        foreach (var group in snapshot._click.GroupBy(p => p.Value.ForLookup()))
+            if (group.Count() > 1)
+                foreach (var item in group) snapshot._click.Remove(item.Key);
         return snapshot;
     }
 
