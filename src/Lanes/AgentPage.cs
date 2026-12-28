@@ -18,14 +18,22 @@ static class AgentPage
 
     const int Document = 15, Link = 30, Text = 41, Button = 43;
 
+    static IEnumerable<IntPtr> Renderers(IntPtr h, uint pid) => AgentControls.Children(h).Where(w =>
+        ClassName(w) == "Chrome_RenderWidgetHostHWND" && IsWindowVisible(w)
+        && GetWindowThreadProcessId(w, out uint owner) != 0 && owner == pid);
+
+    public static IntPtr ObservedRenderer(AgentTarget target)
+    {
+        var visible = Renderers((IntPtr)target.Window, target.Pid).Take(2).ToArray();
+        return visible.Length == 1 ? visible[0] : IntPtr.Zero;
+    }
+
     static (IntPtr Renderer, IAccessible Document) Page(IntPtr h, uint pid, string url)
     {
         var iid = typeof(IAccessible).GUID;
         (IntPtr, IAccessible)? page = null;
-        foreach (var w in AgentControls.Children(h))
+        foreach (var w in Renderers(h, pid))
         {
-            if (ClassName(w) != "Chrome_RenderWidgetHostHWND" || !IsWindowVisible(w)
-                || GetWindowThreadProcessId(w, out uint p) == 0 || p != pid) continue;
             if (AccessibleObjectFromWindow(w, 0xFFFFFFFC /* OBJID_CLIENT */, ref iid, out var doc) != 0
                 || doc == null || Convert.ToInt32(doc.get_accRole(0)) != Document || doc.get_accValue(0) != url) continue;
             if (page != null) throw new InvalidOperationException("More than one document matched.");
@@ -77,7 +85,7 @@ static class AgentPage
         return found ?? throw new InvalidOperationException("No matching link or button. Refresh get_window_state.");
     }
 
-    public static object Invoke(AgentTarget target, Guid desktop, AgentElement element)
+    public static object Invoke(AgentTarget target, Guid desktop, AgentElement element, IntPtr? observed = null)
     {
         var h = (IntPtr)target.Window;
         if (string.IsNullOrWhiteSpace(element.Label) || string.IsNullOrWhiteSpace(element.Document))
@@ -86,6 +94,8 @@ static class AgentPage
         AgentDesktops.Verify(h, target.Pid, desktop);
         if (Desktops.OnCurrent(h)) throw new InvalidOperationException("Use Cua on the current desktop.");
         var (renderer, page) = Page(h, target.Pid, element.Document);
+        if (observed.HasValue && observed != renderer)
+            throw new InvalidOperationException("The page changed. Refresh get_window_state.");
         // Search before disabling the frame; only hold it across the actual call.
         var match = Resolve(page, element);
         var guard = BackgroundWindow.Acquire(target, expected: desktop)

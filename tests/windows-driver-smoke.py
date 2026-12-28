@@ -21,7 +21,7 @@ def fixture():
     activated = False
 
     def messages(h, msg, wp, lp):
-        nonlocal count, activated
+        nonlocal count, activated, renderer
         if msg == wc.WM_ACTIVATEAPP and wp:
             activated = True
             gui.SetWindowText(h, "Unexpected activation")
@@ -39,11 +39,18 @@ def fixture():
                                      -18000, -18000, 100, 50, h, 0, window.hInstance, None)
             gui.ShowWindow(popup, wc.SW_SHOWNOACTIVATE)
             return popup
+        if msg == wc.WM_APP + 4:
+            if renderer:
+                gui.DestroyWindow(renderer)
+            renderer = gui.CreateWindow("Chrome_RenderWidgetHostHWND", "", wc.WS_VISIBLE | wc.WS_CHILD,
+                                        210, 10, 80, 100, h, 0, window.hInstance, None)
+            return renderer
         if msg == wc.WM_DESTROY:
             gui.PostQuitMessage(0)
             return 0
         return gui.DefWindowProc(h, msg, wp, lp)
 
+    renderer = 0
     window = gui.WNDCLASS()
     window.hInstance = win32api.GetModuleHandle(None)
     window.lpszClassName = "Chrome_WidgetWin_33" if "--chromium" in sys.argv else "LanesInputTest"
@@ -53,6 +60,13 @@ def fixture():
     h = gui.CreateWindowEx(style, cls, "Lanes input test", wc.WS_OVERLAPPEDWINDOW,
                            -18000, -18000, 480, 250, 0, 0, window.hInstance, None)
     button = edit = 0
+    if "--chromium" in sys.argv:
+        w = gui.WNDCLASS()
+        w.hInstance = window.hInstance
+        w.lpszClassName = "Chrome_RenderWidgetHostHWND"
+        w.lpfnWndProc = gui.DefWindowProc
+        gui.RegisterClass(w)
+        gui.SendMessage(h, wc.WM_APP + 4, 0, 0)
     if "--canvas" not in sys.argv:
         def add(kind, name, extra, y, key):
             return gui.CreateWindow(kind, name, wc.WS_VISIBLE | wc.WS_CHILD | extra,
@@ -254,6 +268,9 @@ def exercise(exe, config):
             return str(response["content"])
 
         assert "stale_revision" in click_error(observe_page())
+        stale = observe_page()
+        assert gui.SendMessage(frame, wc.WM_APP + 4, 0, 0)
+        assert "tab changed" in click_error(stale)
         stale = observe_page()
         tool("run_steps", **browser, steps=[{"wait_for": {"text": "missing-test-label", "gone": True}}], observe={})
         assert "Use one page control" in click_error(stale)

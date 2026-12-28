@@ -25,6 +25,9 @@ public sealed record AgentInput(AgentTarget? Target, bool Foreground, bool HasWr
     static bool Foregrounds(JsonObject args) =>
         string.Equals(Text(args, "delivery_mode"), "foreground", StringComparison.OrdinalIgnoreCase);
 
+    static bool Paced(string tool, JsonObject args) =>
+        tool == "drag" || tool == "type_text" && (int?)args["delay_ms"] > 0;
+
     // A swipe can release the guard while Cua is waiting between steps or
     // resolving a role/name selector (up to three seconds by default).
     public static (string Name, JsonObject Args) SingleStep(JsonObject args)
@@ -83,6 +86,8 @@ public sealed record AgentInput(AgentTarget? Target, bool Foreground, bool HasWr
         if (tool != "move_cursor" && tool != "set_window_frame") args["delivery_mode"] = "background";
         // Browser targets have their own, non-HWND addressing scheme.
         if (tool.StartsWith("browser_", StringComparison.Ordinal)) return new(null, false, true);
+        const string Timed = "Dragging and paced typing can outlast a desktop change. Use an immediate action.";
+        if (Paced(tool, args)) return Refuse(Timed);
         var outer = TargetOf(args, null);
         if (tool != "run_steps")
             return outer == null ? Refuse(Missing) : new(outer, false, true);
@@ -104,6 +109,7 @@ public sealed record AgentInput(AgentTarget? Target, bool Foreground, bool HasWr
             if (name == null || !Actions.Contains(name)) return Refuse("Unknown background step.");
             var a = shorthand ? step[name] as JsonObject : step["args"] as JsonObject ?? step;
             if (a == null) return Refuse("Invalid step arguments.");
+            if (Paced(name, a)) return Refuse(Timed);
             if (Foregrounds(a) || Foregrounds(step) || a.ContainsKey(Consent))
                 return Refuse("Cannot mix background and foreground actions.");
             // Even a window on the active desktop can be left behind during

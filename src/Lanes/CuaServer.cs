@@ -20,7 +20,7 @@ sealed class CuaServer : IDisposable
     readonly StreamWriter _output;
     // Only the latest read of a window can authorize a click, even when two
     // agents on this connection observe and act on it in different sessions.
-    readonly Dictionary<AgentTarget, (string Session, Guid Desktop, AgentSnapshot Snapshot)> _pages = new();
+    readonly Dictionary<AgentTarget, (string Session, Guid Desktop, IntPtr Renderer, AgentSnapshot Snapshot)> _pages = new();
 
     public CuaServer(StreamWriter output, bool grantProfile)
     {
@@ -52,9 +52,9 @@ sealed class CuaServer : IDisposable
 
     // Posted Chromium clicks briefly activate the window even when marked as
     // background by Cua. Use an accessibility action on the actual page.
-    JsonObject Invoke(JsonObject request, JsonObject args, AgentTarget target, Guid desktop, AgentElement element)
+    JsonObject Invoke(JsonObject request, JsonObject args, AgentTarget target, Guid desktop, AgentElement element, IntPtr renderer)
     {
-        var result = AgentServer.Result(AgentPage.Invoke(target, desktop, element));
+        var result = AgentServer.Result(AgentPage.Invoke(target, desktop, element, renderer));
         result["structuredContent"] = new JsonObject { ["effect"] = "unverifiable", ["route"] = "accessibility" };
         var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = request["id"]!.DeepClone(), ["result"] = result };
         if (args["observe"] is not JsonObject observe) return reply;
@@ -95,6 +95,8 @@ sealed class CuaServer : IDisposable
 
         BackgroundWindow? guard = null;
         AgentTarget? reading = null;
+        AgentTarget? local = null;
+        IntPtr renderer = IntPtr.Zero;
         Guid? desktop = null;
         bool currentOnly = false;
         if (name != "")
@@ -116,13 +118,14 @@ sealed class CuaServer : IDisposable
                     if (!Desktops.OnCurrent(h))
                     {
                         desktop = Desktops.WindowDesktop(h);
+                        renderer = AgentPage.ObservedRenderer(window);
                         if (reading != null) args["tree_format"] ??= "elements";
                         else
                         {
-                            if (previous.Snapshot != null && previous.Desktop != desktop)
-                                return Error(request, "Target desktop changed. Refresh get_window_state.");
+                            if (previous.Snapshot != null && (previous.Desktop != desktop || previous.Renderer != renderer))
+                                return Error(request, "Target desktop or tab changed. Refresh get_window_state.");
                             var element = AgentSnapshot.Resolve(name, args, previous.Session == session ? previous.Snapshot : null);
-                            if (element != null) return Invoke(request, args, window, desktop.Value, element);
+                            if (element != null) return Invoke(request, args, window, desktop.Value, element, previous.Renderer);
                         }
                     }
                     else if (reading == null)
@@ -133,13 +136,15 @@ sealed class CuaServer : IDisposable
                     }
                 }
                 if (plan.Target is { } target)
+                {
                     guard = BackgroundWindow.Acquire(target, expected: desktop, currentOnly: currentOnly);
+                    if (guard == null) local = target;
+                }
             }
             catch (Exception ex) { return Error(request, ex.Message); }
         }
 
-        JsonObject reply;
-        try
+        JsonObject? Exchange()
         {
             // A batch can observe windows other than its action target. An
             // indirect observation can revise the driver's tree without giving
@@ -152,21 +157,35 @@ sealed class CuaServer : IDisposable
             while (true)
             {
                 string line = _driver.StandardOutput.ReadLine() ?? throw new EndOfStreamException("Cua Driver exited.");
-                reply = JsonNode.Parse(line)!.AsObject();
-                if (reply["method"] == null && JsonNode.DeepEquals(request["id"], reply["id"])) break;
+                var reply = JsonNode.Parse(line)!.AsObject();
+                if (reply["method"] == null && JsonNode.DeepEquals(request["id"], reply["id"])) return reply;
                 _output.WriteLine(line); // progress and log notifications
             }
         }
+        JsonObject? reply;
+        try
+        {
+            if (local is { } current)
+            {
+                var h = (IntPtr)current.Window;
+                return BackgroundWindow.Exclusive(h, () =>
+                    Native.GetWindowThreadProcessId(h, out uint pid) != 0 && pid == current.Pid && Desktops.OnCurrent(h)
+                        ? Exchange() : Error(request, "Window moved. Refresh lanes_layout."));
+            }
+            reply = Exchange();
+        }
+        catch (InvalidOperationException e) { return Error(request, e.Message); }
         finally { guard?.Dispose(); }
 
-        if (reply["result"] is not JsonObject result) return reply;
-        if (reading is { } read && desktop is { } source && result["structuredContent"] is JsonObject snapshot &&
+        if (reply?["result"] is not JsonObject result) return reply;
+        if (reading is { } read && desktop is { } source && renderer != IntPtr.Zero &&
+            AgentPage.ObservedRenderer(read) == renderer && result["structuredContent"] is JsonObject snapshot &&
             (uint?)snapshot["pid"] == read.Pid && (long?)snapshot["window_id"] == read.Window)
         {
             try
             {
                 if (_pages.Count >= 16) _pages.Remove(_pages.Keys.First());
-                _pages[read] = (session, source, AgentSnapshot.Read(snapshot));
+                _pages[read] = (session, source, renderer, AgentSnapshot.Read(snapshot));
             }
             catch (Exception) { /* A partial tree remains readable, but cannot authorize a click. */ }
         }

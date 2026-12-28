@@ -96,14 +96,17 @@ static class AgentLaunch
         // A hidden HWND has no Task View entry. Let the shell register it
         // minimized without activation, then show only on the verified desktop.
         Wait(() => (h = MainWindow(pid)) != IntPtr.Zero);
-        if (!IsWindowVisible(h)) ShowWindowAsync(h, SW_SHOWMINNOACTIVE);
-        Wait(() => IsWindowVisible(h) && IsIconic(h) && Desktops.CanMove(h));
-        if (Desktops.Current == destination) throw new InvalidOperationException("Target is now the current desktop.");
-        AgentDesktops.Move(h, pid, Desktops.WindowDesktop(h), destination);
-        Wait(() => Desktops.WindowDesktop(h) == destination && !Desktops.OnCurrent(h));
-        ShowWindowAsync(h, SW_SHOWNOACTIVATE);
-        Wait(() => !IsIconic(h) && IsWindowVisible(h) && CloakedByShell(h) && !Desktops.OnCurrent(h)
-            && Desktops.WindowDesktop(h) == destination);
-        return new { pid, window_id = h.ToInt64(), desktop = to.Number, desktop_id = destination };
+        return BackgroundWindow.Exclusive(h, () =>
+        {
+            if (!IsWindowVisible(h)) ShowWindowAsync(h, SW_SHOWMINNOACTIVE);
+            Wait(() => IsWindowVisible(h) && IsIconic(h) && Desktops.CanMove(h));
+            if (Desktops.Current == destination) throw new InvalidOperationException("Target is now the current desktop.");
+            AgentDesktops.Move(h, pid, Desktops.WindowDesktop(h), destination);
+            Wait(() => Desktops.WindowDesktop(h) == destination && !Desktops.OnCurrent(h));
+            ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+            Wait(() => !IsIconic(h) && IsWindowVisible(h) && CloakedByShell(h) && !Desktops.OnCurrent(h)
+                && Desktops.WindowDesktop(h) == destination);
+            return new { pid, window_id = h.ToInt64(), desktop = to.Number, desktop_id = destination };
+        });
     }
 }
