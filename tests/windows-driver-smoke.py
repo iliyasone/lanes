@@ -1,0 +1,261 @@
+"""Exercise the installed Cua Driver against our own offscreen window, on Windows.
+python tests/windows-driver-smoke.py out/Lanes.exe   (requires pywin32 and two Lanes desktops)
+"""
+import ctypes
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import win32api
+import win32con as wc
+import win32gui as gui
+
+
+def fixture():
+    count = 0
+    activated = False
+
+    def messages(h, msg, wp, lp):
+        nonlocal count, activated
+        if msg == wc.WM_ACTIVATEAPP and wp:
+            activated = True
+            gui.SetWindowText(h, "Unexpected activation")
+        if msg == wc.WM_LBUTTONUP and not activated:
+            gui.SetWindowText(h, "Canvas received")
+            return 0
+        if msg == wc.WM_COMMAND and wp & 0xffff == 100:
+            count += 1
+            gui.SetWindowText(button, "Received %d" % count)
+            return 0
+        if msg == wc.WM_APP + 3:
+            # The caller creates this popup during a guard. It is modeless and
+            # won't re-enable its owner when it goes away.
+            popup = gui.CreateWindow("STATIC", "Popup", wc.WS_POPUP,
+                                     -18000, -18000, 100, 50, h, 0, window.hInstance, None)
+            gui.ShowWindow(popup, wc.SW_SHOWNOACTIVATE)
+            return popup
+        if msg == wc.WM_DESTROY:
+            gui.PostQuitMessage(0)
+            return 0
+        return gui.DefWindowProc(h, msg, wp, lp)
+
+    window = gui.WNDCLASS()
+    window.hInstance = win32api.GetModuleHandle(None)
+    window.lpszClassName = "LanesInputTest"
+    window.lpfnWndProc = messages
+    cls = gui.RegisterClass(window)
+    style = 0 if "--canvas" in sys.argv else wc.WS_EX_APPWINDOW
+    h = gui.CreateWindowEx(style, cls, "Lanes input test", wc.WS_OVERLAPPEDWINDOW,
+                           -18000, -18000, 480, 250, 0, 0, window.hInstance, None)
+    button = edit = 0
+    if "--canvas" not in sys.argv:
+        def add(kind, name, extra, y, key):
+            return gui.CreateWindow(kind, name, wc.WS_VISIBLE | wc.WS_CHILD | extra,
+                                    15, y, 150, 35, h, key, window.hInstance, None)
+        button = add("BUTTON", "Receive", wc.BS_PUSHBUTTON, 12, 100)
+        edit = add("EDIT", "Example", wc.WS_BORDER, 55, 101)
+        add("EDIT", "", wc.ES_PASSWORD, 100, 102)
+        add("BUTTON", "Disabled", wc.WS_DISABLED, 150, 103)
+    gui.ShowWindow(h, wc.SW_SHOWNOACTIVATE)
+    print(h, button, edit, flush=True)
+    threading.Thread(target=lambda: (sys.stdin.buffer.read(1), gui.PostMessage(h, wc.WM_CLOSE, 0, 0)),
+                     daemon=True).start()
+    gui.PumpMessages()
+
+
+def start(*args, env=None):
+    return subprocess.Popen(args, creationflags=subprocess.CREATE_NO_WINDOW,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", env=env)
+
+
+def control_text(window):
+    buffer = ctypes.create_unicode_buffer(112)
+    ctypes.windll.user32.SendMessageW(window, wc.WM_GETTEXT, len(buffer), buffer)
+    return buffer.value
+
+
+def call(server, method, params, *, check=True):
+    request = {"jsonrpc": "2.0", "id": 7, "method": method, "params": params}
+    if method.startswith("notifications/"):
+        del request["id"]
+    server.stdin.write(json.dumps(request) + "\n")
+    server.stdin.flush()
+    if "id" not in request:
+        return
+    while True:
+        line = server.stdout.readline()
+        if not line:
+            raise RuntimeError("Server exited")
+        reply = json.loads(line)
+        if reply.get("id") == 7:
+            break
+    result = reply["result"]
+    if check and result.get("isError"):
+        raise RuntimeError(str(result.get("content", ""))[:360])
+    return result
+
+
+def open_driver(exe, env=None):
+    driver = start(exe, "--cua-mcp", env=env)
+    call(driver, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                "clientInfo": {"name": "lanes-smoke", "version": "1"}})
+    call(driver, "notifications/initialized", {})
+    tools = call(driver, "tools/list", {})["tools"]
+    assert {"lanes_layout", "lanes_move_window", "get_window_state"} <= {t["name"] for t in tools}
+    return driver
+
+
+def run(exe):
+    with tempfile.TemporaryDirectory() as temp:
+        # Use only the local compiler. The test program starts hidden and exits
+        # even if the test is interrupted before closing its window.
+        program = pathlib.Path(temp) / ("LanesLaunchTest%d.exe" % os.getpid())
+        csc = pathlib.Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        subprocess.run([csc, "/nologo", "/target:winexe", "/out:" + str(program),
+                        "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:Accessibility.dll",
+                        pathlib.Path(__file__).with_name("LaunchFixture.cs")], check=True, timeout=12)
+        config = pathlib.Path(temp) / "agent-apps.json"
+        config.write_text(json.dumps({"test": {"path": str(program)}}), encoding="utf-8")
+        exercise(exe, config)
+
+
+def exercise(exe, config):
+    driver = open_driver(exe, dict(os.environ, LANES_AGENT_APPS=str(config)))
+    child = canvas = None
+    session = "lanes-check-" + str(os.getpid())
+
+    def tool(name, **args):
+        if not name.startswith("lanes_"):
+            args["session"] = session
+        return call(driver, "tools/call", {"name": name, "arguments": args})
+
+    def lanes(name, **args):
+        return json.loads(tool("lanes_" + name, **args)["content"][0]["text"])
+
+    try:
+        screen = lanes("layout")
+        desktops = {d["number"]: d["id"] for row in screen["rows"] for d in row}
+        current = screen["current_desktop"]
+        other = next(n for n in desktops if n != current)
+        print("Layout", [[d["number"] for d in row] for row in screen["rows"]], "current", current, flush=True)
+        child = start(sys.executable, str(pathlib.Path(__file__).resolve()), "--fixture")
+        h, button, edit = map(int, child.stdout.readline().split())
+        target = {"pid": child.pid, "window_id": h}
+        time.sleep(.25)
+        assert gui.GetForegroundWindow() != h
+        style = gui.GetWindowLong(h, wc.GWL_EXSTYLE)
+        dest = desktops[other]
+        moved = lanes("move_window", **target, from_id=desktops[current], to_id=dest)
+        assert moved["desktop"] == other
+        assert tool("list_windows", pid=child.pid)["structuredContent"]["lanes"]["current_desktop"] == current
+        print("Moved only the test window to", other, flush=True)
+        # Closing a control pipe, including on client death, must re-enable the window.
+        guard = start(exe, "--background-window", str(child.pid), str(h), dest, str(button))
+        try:
+            ack = guard.stdout.readline().strip()
+            assert ack == "ready", ack
+            assert not gui.IsWindowEnabled(h) and not gui.IsWindowEnabled(button)
+            assert gui.GetWindowLong(h, wc.GWL_EXSTYLE) & wc.WS_EX_NOACTIVATE
+            assert gui.IsWindowEnabled(edit)
+            busy = start(exe, "--background-window", str(child.pid), str(h), dest, str(button))
+            assert "in progress" in busy.communicate(timeout=4)[0] and busy.returncode != 0
+        finally:
+            guard.stdin.close()
+            guard.wait(5)
+        assert guard.stdout.readline().strip() == "guarded" and gui.IsWindowEnabled(h) and gui.IsWindowEnabled(button)
+        assert gui.GetWindowLong(h, wc.GWL_EXSTYLE) == style
+        print("Recovered from closed control pipe", flush=True)
+
+        guard = start(exe, "--background-window", str(child.pid), str(h), dest, str(button))
+        try:
+            assert guard.stdout.readline().strip() == "ready"
+            popup = gui.SendMessage(h, wc.WM_APP + 3, 0, 0)
+            assert popup and gui.IsWindow(popup)
+        finally:
+            guard.stdin.close()
+            guard.wait(5)
+        assert guard.stdout.readline().strip() == "target_changed"
+        gui.SendMessage(popup, wc.WM_CLOSE, 0, 0)
+        assert gui.IsWindowEnabled(h) and gui.IsWindowEnabled(button)
+        print("Recovered from new modeless popup", flush=True)
+
+        args = dict(target, desktop_id=dest)
+        controls = lanes("controls", **args)["controls"]
+        assert {c["control_id"] for c in controls} == {button, edit}, controls
+        assert next(c for c in controls if c["control_id"] == button)["label"] == "Receive"
+        for invalid in [gui.GetDlgItem(h, 103), gui.GetDlgItem(h, 102), h]:
+            bad = dict(args, control_id=invalid, action="click")
+            assert call(driver, "tools/call", {"name":"lanes_control","arguments":bad}, check=False)["isError"]
+        assert lanes("control", **args, control_id=button, action="click")["status"] == "guarded"
+        assert control_text(button) == "Received 1", "button did not receive exactly one click"
+        print("One button click", flush=True)
+        value = "Фоновый ввод"
+        assert lanes("control", **args, control_id=edit, action="set_value", value=value)["status"] == "guarded"
+        assert control_text(edit) == value
+        assert gui.IsWindowEnabled(edit) and gui.IsWindowEnabled(button) and gui.IsWindowEnabled(h)
+        assert not gui.IsWindowEnabled(gui.GetDlgItem(h, 103))
+        assert gui.GetWindowText(h) == "Lanes input test", "WM_ACTIVATEAPP during control input"
+        assert lanes("layout")["current_desktop"] == current
+        print("Native controls verified without WM_ACTIVATEAPP", flush=True)
+
+        canvas = start(sys.executable, str(pathlib.Path(__file__).resolve()), "--fixture", "--canvas")
+        root, _, _ = map(int, canvas.stdout.readline().split())
+        target = {"pid": canvas.pid, "window_id": root}
+        time.sleep(.2)
+        lanes("move_window", **target, from_id=desktops[current], to_id=dest)
+        style = gui.GetWindowLong(root, wc.GWL_EXSTYLE)
+        tool("get_window_state", **target, include_screenshot=True)
+        step = {"tool": "click", "args": {"x": 260, "y": 156}}
+        result = tool("run_steps", **target, steps=[step], observe={})
+        notes = [x.get("text", "") for x in result["content"] if x["type"] == "text"]
+        assert "Lanes background window: guarded." in notes, str(notes)[:300]
+        assert gui.GetWindowText(root) == "Canvas received" and gui.IsWindowEnabled(root)
+        assert gui.GetWindowLong(root, wc.GWL_EXSTYLE) == style
+        assert gui.GetForegroundWindow() != root and lanes("layout")["current_desktop"] == current
+        print("Cua run_steps verified without WM_ACTIVATEAPP", flush=True)
+        assert screen["background_apps"] == ["test"]
+        opened = lanes("launch", app="test", to_id=dest)
+        handle = opened["window_id"]
+        try:
+            assert gui.GetWindowText(handle) == "Hidden launch test"
+            assert opened["desktop"] == other and gui.IsWindowVisible(handle) and not gui.IsIconic(handle)
+            assert lanes("layout")["current_desktop"] == current
+            for invalid in [{"app":"test","to_id":dest},{"app":"missing","to_id":dest}]:
+                assert call(driver, "tools/call", {"name":"lanes_launch","arguments":invalid}, check=False)["isError"]
+            print("New window on another desktop, no activation or duplicate launch", flush=True)
+            page = dict(pid=opened["pid"], window_id=handle, desktop_id=dest, label="Run")
+            wrong = dict(page, document="https://example.org/other")
+            assert call(driver, "tools/call", {"name":"lanes_invoke","arguments":wrong}, check=False)["isError"]
+            assert gui.GetWindowText(handle) == "Hidden launch test"
+            assert lanes("invoke", **page, document="https://example.org/")["delivery"] == "msaa"
+            assert gui.GetWindowText(handle) == "Page action received" and gui.IsWindowEnabled(handle)
+            assert lanes("layout")["current_desktop"] == current
+            print("One native accessibility action on the matching document", flush=True)
+        finally:
+            if gui.IsWindow(handle):
+                gui.PostMessage(handle, wc.WM_CLOSE, 0, 0)
+            for _ in range(40):
+                if not gui.IsWindow(handle):
+                    break
+                time.sleep(.05)
+    finally:
+        for process in [canvas, child]:
+            if process:
+                process.stdin.close()
+                process.wait(5)
+        try:
+            tool("end_session")
+        finally:
+            driver.stdin.close()
+            driver.wait(5)
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--fixture":
+        fixture()
+    else:
+        run(str(pathlib.Path(sys.argv[1]).resolve()))

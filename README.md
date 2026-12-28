@@ -247,6 +247,68 @@ not yet tried on a real Windows 10 PC — with these differences:
 tells Windows to use them again at once), removes the desktops Lanes made — their windows move to one of yours — and
 removes Lanes and its Start entry. The log and settings stay in `%LOCALAPPDATA%\Lanes`.
 
+## Computer Use across desktops
+
+Run `Lanes.exe --mcp` as a standard user in your interactive Windows session for
+the six Lanes tools over stdio. This mode has no network listener and does not
+start or install the tray app. It needs the layout the tray app saves. For a
+long-running server use a separate copy named `Lanes.Agent.exe` so updating or
+uninstalling the tray app doesn't stop the server.
+
+To use the same tools alongside [Cua Driver](https://github.com/trycua/cua),
+point your MCP client at `Lanes.Agent.exe --cua-mcp` in place of `cua-driver mcp`.
+The adapter starts the installed driver under
+`%LOCALAPPDATA%\Programs\Cua\cua-driver\bin` (tested with 0.76.8). It passes
+through `--grant existing-profile` only if you specify it. The native page
+actions below need no browser extension, debugging port or extra browser.
+
+1. Start with `lanes_layout`. Rows run top to bottom and windows have the same
+   `pid` and `window_id` as Cua. Each row's remembered desktop has offset zero.
+   Use the four neighbors for swipe destinations and the GUID for a move.
+   Desktop numbers can change. Titles are opt-in with `include_titles`.
+2. Use `lanes_move_window` to move a background window by source and destination
+   GUID. The foreground window and pinned windows are excluded. This does not
+   switch desktops.
+3. On another desktop, `lanes_controls` lists ordinary Win32 push buttons and
+   writable text fields. Use `lanes_control` to click or replace text. For a
+   Chromium page, use `lanes_invoke` with the exact document URL, label and,
+   for a link, destination. It calls the control through Microsoft Active
+   Accessibility. Verify the result before repeating an action.
+
+With Cua, supply both window identifiers for input and use one window per
+`run_steps` batch. For off-desktop Chromium, read `get_window_state` with
+`tree_format: "elements"` and click one page token at a time. A click uses the
+same accessibility path as `lanes_invoke`. A fresh tree is required after
+an action. A coordinate click, address bar edit or keyboard shortcut can
+activate the browser, so the adapter refuses these on another desktop.
+
+The adapter requests background delivery and rejects automatic foreground
+fallback. Only for an explicitly requested visible action, set
+`lanes_allow_focus: true` on that call and `delivery_mode: "foreground"`
+where supported. Direct launches, scripts, replays and bringing a window
+forward also require this opt-in. It is a request flag, not an authorization
+boundary. This policy only covers calls through the adapter. On the current
+desktop the driver handles background delivery itself.
+
+For a new window, `lanes_launch` accepts a name from `background_apps` and
+another desktop's GUID. The list starts empty. Register only trusted programs
+that respect hidden startup and create one window in their own process.
+For example, in `%LOCALAPPDATA%\Lanes\agent-apps.json` or the file named by
+`LANES_AGENT_APPS`, put
+
+```json
+{
+  "Editor": { "path": "C:\\Tools\\Editor.exe", "arguments": ["--blank"] }
+}
+```
+
+Lanes requests a hidden start, registers the new window minimized and shows it
+without activation on the verified desktop. It refuses a second instance of
+a running program. Windows has one foreground window for the interactive
+desktop. Drawing other desktops does not give each a separate keyboard.
+An application can still raise a dialog, ignore startup hints or activate
+itself. On an uncertain result inspect the map and app before retrying.
+
 ## Updates
 
 Lanes checks GitHub Releases 30 seconds after start and every 4 hours. When there is a
@@ -336,6 +398,10 @@ click it.
 dotnet test tests/Lanes.Tests
 dotnet publish src/Lanes -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o out
 ```
+
+On Windows, `python tests/windows-driver-smoke.py out/Lanes.exe` exercises
+disposable windows with the installed Cua Driver, pywin32 and at least two
+Lanes desktops. Run it without elevation.
 
 Builds on Linux too (`EnableWindowsTargeting`). A release is a tag `vX.Y.Z` matching
 `<Version>` in `src/Lanes/Lanes.csproj`; `.github/workflows/release.yml` builds and

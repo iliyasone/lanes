@@ -1,0 +1,227 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Lanes.Core;
+
+namespace Lanes;
+
+// Optional stdio adapter. Keep one real driver connection for the lifetime of the
+// transport, so its named sessions, snapshots, and input tokens still work.
+sealed class CuaServer : IDisposable
+{
+    const string Guidance = "Start with lanes_layout for work across Windows desktops. Rows match Lanes. " +
+        "Use one exact pid and window_id per call or run_steps batch. " +
+        "For Chromium on another desktop, use get_window_state with tree_format=elements and one page token per action. " +
+        "If refused, inspect the window and find a background alternative. Never retry in the foreground automatically. ";
+    const string Permission = "Only when the user explicitly requests visible control for this action. " +
+        "May change focus or desktop. Defaults to false. Never use as a fallback.";
+    readonly Process _driver;
+    readonly StreamWriter _output;
+    readonly Dictionary<(string Session, AgentTarget Target), (Guid Desktop, AgentSnapshot Snapshot)> _pages = new();
+
+    public CuaServer(StreamWriter output, bool grantProfile)
+    {
+        _output = output;
+        string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Programs", "Cua", "cua-driver", "bin", "cua-driver.exe");
+        var start = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
+            StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8,
+            CreateNoWindow = true, ArgumentList = { "mcp" }
+        };
+        if (grantProfile) { start.ArgumentList.Add("--grant"); start.ArgumentList.Add("existing-profile"); }
+        _driver = Process.Start(start) ?? throw new IOException("Cannot start Cua Driver.");
+        _driver.StandardInput.NewLine = "\n";
+    }
+
+    public void Dispose()
+    {
+        _driver.StandardInput.Close();
+        _driver.Dispose();
+    }
+
+    static JsonObject Error(JsonObject request, string message) => new()
+    {
+        ["jsonrpc"] = "2.0", ["id"] = request["id"]?.DeepClone(),
+        ["result"] = AgentServer.Result(new { error = message, automatic_foreground_retry = false }, true)
+    };
+
+    // Posted Chromium clicks briefly activate the window even when marked as
+    // background by Cua. Use an accessibility action on the actual page.
+    JsonObject Invoke(JsonObject request, JsonObject args, AgentTarget target, Guid desktop, AgentElement element)
+    {
+        var result = AgentServer.Result(AgentPage.Invoke(target, desktop, element));
+        result["structuredContent"] = new JsonObject { ["effect"] = "unverifiable", ["route"] = "accessibility" };
+        var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = request["id"]!.DeepClone(), ["result"] = result };
+        if (args["observe"] is not JsonObject observe) return reply;
+        var read = new JsonObject { ["pid"] = target.Pid, ["window_id"] = target.Window,
+            ["session"] = args["session"]?.DeepClone(), ["tree_format"] = "elements", ["include_screenshot"] = false };
+        foreach (string key in new[] { "query", "max_elements", "max_depth", "include_screenshot", "max_image_dimension" })
+            if (observe[key] != null) read[key] = observe[key]!.DeepClone();
+        if (read["session"] == null) read.Remove("session");
+        var after = Route(new JsonObject
+        {
+            ["jsonrpc"] = "2.0", ["id"] = request["id"]!.DeepClone(), ["method"] = "tools/call",
+            ["params"] = new JsonObject { ["name"] = "get_window_state", ["arguments"] = read }
+        });
+        if (after?["result"]?["content"] is JsonArray content)
+        {
+            content.Insert(0, new JsonObject { ["type"] = "text",
+                ["text"] = "Lanes sent one accessibility action. Check the observed effect before any retry." });
+            return after;
+        }
+        return reply;
+    }
+
+    public JsonObject? Route(JsonObject request)
+    {
+        string? method = (string?)request["method"];
+        var parameters = request["params"] as JsonObject;
+        string name = method == "tools/call" ? (string?)parameters?["name"] ?? "" : "";
+        var args = parameters?["arguments"] as JsonObject ?? new();
+        if (name.StartsWith("lanes_", StringComparison.Ordinal)) return AgentServer.Reply(request);
+        string session = (string?)args["session"] ?? "";
+        if (name == "end_session")
+            foreach (var key in _pages.Keys.Where(k => k.Session == session).ToArray()) _pages.Remove(key);
+
+        BackgroundWindow? guard = null;
+        AgentTarget? reading = null;
+        Guid? desktop = null;
+        if (name != "")
+        {
+            try
+            {
+                var plan = AgentInput.Plan(name, args);
+                if (plan.Error != null) return Error(request, plan.Error);
+                if (name == "get_window_state" && args["pid"] != null && args["window_id"] != null &&
+                    (bool?)args["include_accessibility_tree"] != false)
+                    reading = new AgentTarget((uint)args["pid"]!, (long)args["window_id"]!);
+                if ((plan.Target ?? reading) is { } window &&
+                    Native.ClassName((IntPtr)window.Window).StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal))
+                {
+                    var key = (session, window);
+                    _pages.Remove(key, out var previous);
+                    AgentDesktops.Read();
+                    var h = (IntPtr)window.Window;
+                    if (!Desktops.OnCurrent(h))
+                    {
+                        desktop = Desktops.WindowDesktop(h);
+                        if (reading != null) args["tree_format"] ??= "elements";
+                        else
+                        {
+                            if (previous.Snapshot != null && previous.Desktop != desktop)
+                                return Error(request, "Target desktop changed. Refresh get_window_state.");
+                            var element = AgentSnapshot.Resolve(name, args, previous.Snapshot);
+                            if (element != null) return Invoke(request, args, window, desktop.Value, element);
+                        }
+                    }
+                    else if (previous.Snapshot != null && reading == null)
+                        return Error(request, "The user entered the target desktop. Refresh get_window_state.");
+                }
+                if (plan.Target is { } target) guard = BackgroundWindow.Acquire(target, expected: desktop);
+            }
+            catch (Exception ex) { return Error(request, ex.Message); }
+        }
+
+        JsonObject reply;
+        try
+        {
+            _driver.StandardInput.WriteLine(request.ToJsonString());
+            _driver.StandardInput.Flush();
+            if (request["id"] == null) return null;
+            while (true)
+            {
+                string line = _driver.StandardOutput.ReadLine() ?? throw new EndOfStreamException("Cua Driver exited.");
+                reply = JsonNode.Parse(line)!.AsObject();
+                if (reply["method"] == null && JsonNode.DeepEquals(request["id"], reply["id"])) break;
+                _output.WriteLine(line); // progress and log notifications
+            }
+        }
+        finally { guard?.Dispose(); }
+
+        if (reply["result"] is not JsonObject result) return reply;
+        if (reading is { } read && desktop is { } source && result["structuredContent"] is JsonObject snapshot &&
+            (uint?)snapshot["pid"] == read.Pid && (long?)snapshot["window_id"] == read.Window)
+        {
+            try
+            {
+                if (_pages.Count >= 16) _pages.Remove(_pages.Keys.First());
+                _pages[(session, read)] = (source, AgentSnapshot.Read(snapshot));
+            }
+            catch (Exception) { /* A partial tree remains readable, but cannot authorize a click. */ }
+        }
+        if (method == "initialize") result["instructions"] = Guidance + (string?)result["instructions"];
+        if (method == "tools/list" && result["tools"] is JsonArray tools)
+        {
+            foreach (var tool in tools.OfType<JsonObject>())
+            {
+                var nameOfTool = (string?)tool["name"] ?? "";
+                if (nameOfTool is "list_windows" or "get_window_state")
+                    tool["description"] = Guidance + (string?)tool["description"];
+                if (!AgentInput.NeedsPolicy(nameOfTool) || tool["inputSchema"]?["properties"] is not JsonObject props)
+                    continue;
+                props[AgentInput.Consent] = new JsonObject
+                    { ["type"] = "boolean", ["default"] = false, ["description"] = Permission };
+                props.Remove("foreground_fallback");
+                if (props["delivery_mode"] is JsonObject mode)
+                {
+                    mode["default"] = "background";
+                    mode["description"] = "Use background. Foreground also requires lanes_allow_focus for this call.";
+                }
+                tool["description"] = nameOfTool switch
+                {
+                    "run_steps" => Guidance + "Run ordered {tool, args} steps. Add observe:{} for changes. " +
+                        "Use element_token from get_window_state. Automatic foreground retries are off.",
+                    "launch_app" => "May interrupt the user even if minimized. Use lanes_layout and lanes_launch " +
+                        "for background work. Only launch directly if the user asked for visible control.",
+                    "run_script" or "replay_trajectory" or "bring_to_front" => "May interrupt the user. " +
+                        "Use run_steps for background work. " + (string?)tool["description"],
+                    _ => Guidance + (string?)tool["description"]
+                };
+            }
+            foreach (var tool in AgentServer.Tools()) tools.Add(tool);
+        }
+
+        if (result["content"] is JsonArray content)
+        {
+            void Note(string note) => content.Add(new JsonObject { ["type"] = "text", ["text"] = note });
+            if (name == "list_windows")
+            {
+                try
+                {
+                    var state = result["structuredContent"];
+                    if (state?["windows"] is JsonArray wins)
+                    {
+                        var map = AgentDesktops.Read();
+                        var cells = map.Rows.Select(row => row.Select(d => d.Number));
+                        var places = wins.OfType<JsonObject>().Select(w =>
+                        {
+                            if (!long.TryParse(w["window_id"]?.ToString(), out long n)) return null;
+                            var hwnd = (IntPtr)n;
+                            Native.GetWindowThreadProcessId(hwnd, out uint pid);
+                            if (pid == 0 || pid.ToString() != w["pid"]?.ToString()) return null;
+                            int? desktop = map.Find(Desktops.WindowDesktop(hwnd))?.Number;
+                            return new { window_id = n, desktop };
+                        }).Where(p => p != null).ToArray();
+                        var layout = new { rows = cells, current_desktop = map.CurrentDesktop, windows = places };
+                        Note("Lanes " + JsonSerializer.Serialize(layout));
+                        if (state is JsonObject response) response["lanes"] = JsonSerializer.SerializeToNode(layout);
+                    }
+                }
+                catch (Exception) { Note("Lanes layout unavailable. Ask lanes_layout for current state."); }
+            }
+            if (guard != null)
+            {
+                Note($"Lanes background window: {guard.Status}.");
+                if (guard.Status != "guarded")
+                {
+                    result["isError"] = true;
+                    Note("Delivery may already have happened. Check state before any retry.");
+                }
+            }
+        }
+        return reply;
+    }
+}

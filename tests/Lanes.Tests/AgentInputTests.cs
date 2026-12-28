@@ -1,0 +1,92 @@
+using Lanes.Core;
+using System.Text.Json.Nodes;
+using Xunit;
+
+public class AgentInputTests
+{
+    static AgentInput Plan(string tool, string json) => AgentInput.Plan(tool, JsonNode.Parse(json)!.AsObject());
+
+    [Theory]
+    [InlineData("click", """{"pid":42,"window_id":23,"element_token":"s:3"}""")]
+    [InlineData("set_value", """{"target":{"kind":"window","pid":42,"window_id":23}}""")]
+    [InlineData("run_steps", """{"pid":42,"window_id":23,"steps":[{"tool":"click","args":{"element_token":"s:4"}},{"press_key":{"key":"return"}}]}""")]
+    [InlineData("run_steps", """{"steps":[{"tool":"click","pid":42,"window_id":23},{"wait_for":{"text":"done"}}]}""")]
+    public void OneExplicitTargetPerAction(string tool, string json)
+    {
+        var actual = Plan(tool, json);
+        Assert.Null(actual.Error);
+        Assert.Equal(new AgentTarget(42, 23), actual.Target);
+        Assert.True(actual.HasWrites);
+        Assert.False(actual.Foreground);
+    }
+
+    [Theory]
+    [InlineData("click", """{"scope":"desktop"}""")]
+    [InlineData("click", """{"window_id":23}""")]
+    [InlineData("click", """{"pid":42,"window_id":23,"target":{"pid":3,"window_id":5}}""")]
+    [InlineData("run_steps", """{"pid":42,"window_id":23,"steps":[{"tool":"click"},{"tool":"click","args":{"pid":42,"window_id":24}}]}""")]
+    [InlineData("run_steps", """{"pid":42,"window_id":23,"steps":[{"click":{"delivery_mode":"foreground"}}]}""")]
+    [InlineData("run_steps", """{"pid":42,"window_id":23,"steps":[{"click":{"app":"Other"}}]}""")]
+    [InlineData("run_steps", """{"pid":42,"window_id":23,"foreground_fallback":true,"steps":[{"tool":"click"}]}""")]
+    public void RejectAmbiguousOrMixedBatchesBeforeClicking(string tool, string json)
+        => Assert.NotNull(Plan(tool, json).Error);
+
+    [Fact]
+    public void ObservingAndDeliberateForegroundAreSeparate()
+    {
+        Assert.False(Plan("get_window_state", """{"pid":42,"window_id":23}""").HasWrites);
+        Assert.NotNull(Plan("click", """{"delivery_mode":"foreground"}""").Error);
+        Assert.True(Plan("click", """{"delivery_mode":"foreground","lanes_allow_focus":true}""").Foreground);
+        Assert.False(Plan("run_steps", """{"steps":[{"wait_for":{"text":"done"}}]}""").HasWrites);
+        Assert.False(Plan("run_steps", """{"steps":[{"expect":[{"text":"done"}]}]}""").HasWrites);
+    }
+
+    [Theory]
+    [InlineData("click", """{"delivery_mode":"FOREGROUND","pid":42,"window_id":23}""")]
+    [InlineData("click", """{"target":{"kind":"desktop","pid":42,"window_id":23}}""")]
+    [InlineData("run_steps", """{"pid":42,"window_id":23,"steps":[{"wait_for":{},"tap":{"pid":77,"window_id":8}}]}""")]
+    [InlineData("run_steps", """{"pid":42,"window_id":23,"steps":[{"tool":"click","args":{"delivery_mode":"Foreground"}}]}""")]
+    [InlineData("run_steps", """{"pid":42,"window_id":23,"steps":[{"tool":"click","target":{"kind":"window"}}]}""")]
+    [InlineData("run_steps", """{"pid":42,"window_id":23,"steps":[{"click":{},"set_value":{}}]}""")]
+    [InlineData("bring_to_front", "{}")]
+    [InlineData("run_script", "{}")]
+    [InlineData("replay_trajectory", "{}")]
+    [InlineData("browser_prepare", """{"allow_launch":true}""")]
+    [InlineData("launch_app", """{"name":"Chrome"}""")]
+    [InlineData("launch_app", """{"path":"editor.exe","start_minimized":false}""")]
+    [InlineData("launch_app", """{"path":"chrome.exe","start_minimized":true}""")]
+    [InlineData("launch_app", """{"urls":["https://example.org/"]}""")]
+    public void ImplicitActivationIsRefused(string tool, string json) => Assert.NotNull(Plan(tool, json).Error);
+
+    [Fact]
+    public void StrictBackgroundAndTargetFollowEveryStep()
+    {
+        var args = JsonNode.Parse("""
+            {"pid":42,"window_id":23,"steps":[{"wait_for":{"text":"a"}},{"tool":"click","args":{"element_token":"s:1"}},
+                {"type_text":{"text":"sample"}},{"tool":"press_key","key":"return"},{"tool":"get_window_state"}]}
+            """)!.AsObject();
+        Assert.Null(AgentInput.Plan("run_steps", args).Error);
+        Assert.Equal("background", (string?)args["delivery_mode"]);
+        var steps = args["steps"]!;
+        foreach (var step in new[] { steps[1]!["args"]!, steps[2]!["type_text"]!, steps[3]! })
+        {
+            Assert.Equal(42u, (uint)step["pid"]!);
+            Assert.Equal(23L, (long)step["window_id"]!);
+            Assert.Equal("background", (string?)step["delivery_mode"]);
+        }
+    }
+
+    [Fact]
+    public void LaunchAndPermissionAreScopedToOneCall()
+    {
+        var args = JsonNode.Parse("""{"path":"editor.exe"}""")!.AsObject();
+        Assert.NotNull(AgentInput.Plan("launch_app", args).Error);
+        args[AgentInput.Consent] = true;
+        Assert.True(AgentInput.Plan("launch_app", args).Foreground);
+        Assert.NotNull(AgentInput.Plan("launch_app", args).Error);
+        var visible = JsonNode.Parse("""{"lanes_allow_focus":true}""")!.AsObject();
+        Assert.True(AgentInput.Plan("bring_to_front", visible).Foreground);
+        Assert.False(visible.ContainsKey(AgentInput.Consent));
+        Assert.NotNull(AgentInput.Plan("bring_to_front", visible).Error);
+    }
+}

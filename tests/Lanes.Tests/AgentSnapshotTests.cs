@@ -1,0 +1,49 @@
+using System.Text.Json.Nodes;
+using Lanes.Core;
+using Xunit;
+
+public class AgentSnapshotTests
+{
+    static AgentSnapshot Snapshot() => AgentSnapshot.Read(JsonNode.Parse("""
+        {"snapshot_id":"s1","elements":[
+          {"element_index":1,"role":"Edit","label":"Address","enabled":true,"element_token":"s1:1"},
+          {"element_index":2,"role":"Document","value":"https://example.org/"},
+          {"element_index":3,"parent_index":2,"role":"Edit","enabled":true,"element_token":"s1:3"},
+          {"element_index":4,"parent_index":2,"role":"Hyperlink","enabled":true,"label":"Buy","value":"https://example.org/item",
+           "element_token":"s1:4","frame":{"x":1,"y":2,"w":10,"h":20}},
+          {"element_index":5,"parent_index":2,"role":"Group","enabled":true,"element_token":"s1:5"},
+          {"element_index":6,"parent_index":5,"role":"Text","enabled":true,"label":"Go","element_token":"s1:6",
+           "frame":{"x":3,"y":4,"w":20,"h":15}},
+          {"element_index":7,"parent_index":2,"role":"Edit","enabled":true,"is_password":true,"element_token":"s1:7"},
+          {"element_index":8,"parent_index":2,"role":"Button","enabled":false,"label":"Disabled","element_token":"s1:8"},
+          {"element_index":9,"parent_index":9,"role":"Edit","enabled":true,"element_token":"s1:9"}
+        ]}
+        """)!.AsObject());
+
+    static AgentElement? Resolve(string tool, string args) =>
+        AgentSnapshot.Resolve(tool, JsonNode.Parse(args)!.AsObject(), Snapshot());
+
+    [Fact]
+    public void NamedClicksRetainDocumentDestinationAndBounds()
+    {
+        Assert.Equal(new AgentElement("https://example.org/", "Buy", "https://example.org/item", new(1,2,10,20)),
+            Resolve("click", """{"element_token":"s1:4"}"""));
+        Assert.Equal(new AgentElement("https://example.org/", "Go", null, new(3,4,20,15)),
+            Resolve("run_steps", """{"steps":[{"click":{"element_token":"s1:5"}}]}"""));
+        Assert.Null(Resolve("run_steps", """{"steps":[{"tool":"set_value","args":{"element_token":"s1:3"}}]}"""));
+    }
+
+    [Theory]
+    [InlineData("set_value", """{"element_token":"s1:1"}""")]
+    [InlineData("set_value", """{"element_token":"s1:7"}""")]
+    [InlineData("set_value", """{"element_token":"s1:9"}""")]
+    [InlineData("click", """{"element_token":"s2:4"}""")]
+    [InlineData("click", """{"element_token":"s1:8"}""")]
+    [InlineData("click", """{"element_token":"s1:4","count":2}""")]
+    [InlineData("click", """{"element_token":"s1:4","button":"right"}""")]
+    [InlineData("click", """{"x":8,"y":24}""")]
+    [InlineData("run_steps", """{"steps":[{"click":{"element_token":"s1:4"}},{"press_key":{"key":"return"}}]}""")]
+    [InlineData("run_steps", """{"steps":[{"click":{"element_token":"s1:4"},"expect":[{}]}]}""")]
+    public void AmbiguousOrUnsafeClicksDoNotBecomePhysicalClicks(string tool, string args) =>
+        Assert.Throws<InvalidOperationException>(() => Resolve(tool, args));
+}

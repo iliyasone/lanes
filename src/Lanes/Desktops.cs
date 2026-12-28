@@ -45,14 +45,14 @@ static partial class Desktops
     static IntPtr _library;
 
     // Writes the embedded DLL next to the log and loads it; false when this Windows is not supported.
-    public static bool Load()
+    public static bool Load(bool quiet = false)
     {
         try
         {
             if (Win10.On)
             {
                 int n = GetDesktopCount();
-                Log.Write($"virtual desktops (Windows 10): {n}, current {GetCurrentDesktopNumber()}");
+                if (!quiet) Log.Write($"virtual desktops (Windows 10): {n}, current {GetCurrentDesktopNumber()}");
                 return n > 0;
             }
             string path = Path.Combine(Log.Dir, Dll);
@@ -69,7 +69,7 @@ static partial class Desktops
             _library = NativeLibrary.Load(path);
             NativeLibrary.SetDllImportResolver(typeof(Desktops).Assembly, (name, _, _) => name == Dll ? _library : IntPtr.Zero);
             int count = GetDesktopCount();
-            Log.Write($"virtual desktops: {count}, current {GetCurrentDesktopNumber()}");
+            if (!quiet) Log.Write($"virtual desktops: {count}, current {GetCurrentDesktopNumber()}");
             return count > 0;
         }
         catch (Exception e)
@@ -167,8 +167,13 @@ static partial class Desktops
     }
 
     public static Guid WindowDesktop(IntPtr hwnd) => GetWindowDesktopId(hwnd);
+    public static bool CanMove(IntPtr hwnd) => IsPinnedWindow(hwnd) == 0;
     public static bool OnCurrent(IntPtr hwnd) => IsWindowOnCurrentVirtualDesktop(hwnd) == 1;
-    public static void MoveWindow(IntPtr hwnd, Guid desktop) => MoveWindowToDesktopNumber(hwnd, IndexOf(desktop));
+    public static void MoveWindow(IntPtr hwnd, Guid desktop)
+    {
+        int index = IndexOf(desktop);
+        if (index >= 0) MoveWindowToDesktopNumber(hwnd, index);
+    }
     public static bool IsPinned(IntPtr hwnd) => IsPinnedWindow(hwnd) == 1;
     public static void Pin(IntPtr hwnd) { if (IsPinnedWindow(hwnd) != 1) PinWindow(hwnd); }
 

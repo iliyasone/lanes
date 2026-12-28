@@ -11,6 +11,20 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        // A per-client process running as the caller, separate from the elevated tray app.
+        if (args is ["--mcp" or "--cua-mcp" or "--background-window", ..])
+        {
+            if (Install.Elevated) return 1;
+            return args switch
+            {
+                ["--mcp"] => AgentServer.Run(),
+                ["--cua-mcp"] or ["--cua-mcp", "--grant", "existing-profile"] =>
+                    AgentServer.Run(withCua: true, grantProfile: args.Length == 3),
+                ["--background-window", var pid, var hwnd, var desktop, var child] =>
+                    BackgroundWindow.Guard(pid, hwnd, desktop, child),
+                _ => 1
+            };
+        }
         if (args.Contains("--install")) return Install.Run();
         if (args.Contains("--uninstall")) return Install.Remove();
         if (args.Contains("--session")) return SessionHelper.Run();

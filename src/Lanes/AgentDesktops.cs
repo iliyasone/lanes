@@ -1,0 +1,90 @@
+using Lanes.Core;
+using static Lanes.Native;
+
+namespace Lanes;
+
+// Runs in the MCP process. Never calls the animation thread, activates a window,
+// or writes a row back to disk. The window IDs are the HWNDs Cua returns.
+static class AgentDesktops
+{
+    static bool _ready;
+    static readonly string FileName = Path.Combine(Log.Dir, "lanes.json");
+
+    public static AgentLayout Read()
+    {
+        if (!_ready && !(_ready = Desktops.Load(quiet: true)))
+            throw new InvalidOperationException("Windows virtual desktops are unavailable.");
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var ids = Desktops.All();
+                var current = Desktops.Current;
+                var layout = AgentLayout.Read(File.ReadAllText(FileName), ids, current);
+                if (current == Desktops.Current && ids.SequenceEqual(Desktops.All())) return layout;
+                throw new InvalidDataException("Desktops changed while reading.");
+            }
+            catch (Exception e) when (attempt < 2 && e is IOException or System.Text.Json.JsonException or InvalidDataException)
+            {
+                Thread.Sleep(35); // A swipe may be saving lanes.json.
+            }
+        }
+    }
+
+    public static object Layout(bool includeTitles, string? app)
+    {
+        var layout = Read();
+        var windows = new List<object>();
+        var foreground = GetForegroundWindow();
+        foreach (var hwnd in AppWindows.All().AsEnumerable().Reverse())
+        {
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            string process = Path.GetFileNameWithoutExtension(QueryProcessInfo(pid).Path) ?? "";
+            if (process.Length == 0) process = AppWindows.AppName(hwnd);
+            if (!string.IsNullOrEmpty(app) && !process.Contains(app, StringComparison.OrdinalIgnoreCase)) continue;
+            var desk = layout.Find(Desktops.WindowDesktop(hwnd));
+            bool pinned = Desktops.IsPinned(hwnd);
+            if (!IsWindow(hwnd) || GetWindowThreadProcessId(hwnd, out uint owner) == 0 || owner != pid) continue;
+            windows.Add(new
+            {
+                window_id = hwnd.ToInt64(), pid, app = process,
+                desktop = pinned ? null : desk?.Number, pinned,
+                foreground = hwnd == foreground, minimized = IsIconic(hwnd),
+                title = includeTitles ? WindowText(hwnd) : null
+            });
+        }
+        if (Desktops.Current != layout.Rows.SelectMany(r => r).Single(d => d.Number == layout.CurrentDesktop).Id)
+            throw new InvalidOperationException("Desktop changed. Read the map again.");
+        return new
+        {
+            layout.CurrentDesktop,
+            background_apps = AgentLaunch.Names(),
+            rows = layout.Rows.Select(row => row.Select(d =>
+                new { d.Number, d.Id, name = Desktops.Name(d.Id), d.Offset, d.Left, d.Right, d.Up, d.Down })),
+            windows
+        };
+    }
+
+    public static void Verify(IntPtr hwnd, uint pid, Guid source)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd) || !IsWindowVisible(hwnd)
+            || GetWindowThreadProcessId(hwnd, out uint owner) == 0 || owner != pid
+            || !AppWindows.IsAppKind(hwnd) || Desktops.WindowDesktop(hwnd) != source)
+            throw new InvalidOperationException("The target window changed. Read the map again.");
+        if (hwnd == GetForegroundWindow() || !Desktops.CanMove(hwnd))
+            throw new InvalidOperationException("The window is active, pinned or unavailable.");
+    }
+
+    public static object Move(IntPtr hwnd, uint pid, Guid source, Guid destination)
+    {
+        var layout = Read();
+        if (layout.Find(source) == null || layout.Find(destination) is not { } to)
+            throw new InvalidOperationException("Desktop no longer exists.");
+        Verify(hwnd, pid, source);
+        if (source != destination) Desktops.MoveWindow(hwnd, destination);
+        for (int i = 0; i < 12 && Desktops.WindowDesktop(hwnd) != destination; i++) Thread.Sleep(25);
+        if (Desktops.WindowDesktop(hwnd) != destination || GetWindowThreadProcessId(hwnd, out uint owner) == 0 || owner != pid)
+            throw new InvalidOperationException("Could not verify the move. Read the map again before retrying.");
+        return new { window_id = hwnd.ToInt64(), pid, desktop = to.Number, desktop_id = to.Id };
+    }
+}

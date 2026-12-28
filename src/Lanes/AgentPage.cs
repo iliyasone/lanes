@@ -1,0 +1,109 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Accessibility;
+using Lanes.Core;
+using static Lanes.Native;
+
+namespace Lanes;
+
+// A Chromium page exposes a Microsoft Active Accessibility document on a child
+// HWND. accDoDefaultAction calls the control itself. A posted WM_LBUTTONDOWN,
+// even one sent to a disabled frame, can still activate the browser in response.
+static class AgentPage
+{
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out IAccessible client);
+    [DllImport("oleacc.dll")] static extern int AccessibleChildren(IAccessible parent, int first, int count,
+        [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)] object[] children, out int obtained);
+
+    const int Document = 15, Link = 30, Text = 41, Button = 43;
+
+    static IAccessible Page(IntPtr h, uint pid, string url)
+    {
+        var iid = typeof(IAccessible).GUID;
+        IAccessible? page = null;
+        foreach (var w in AgentControls.Children(h))
+        {
+            if (ClassName(w) != "Chrome_RenderWidgetHostHWND" || !IsWindowVisible(w)
+                || GetWindowThreadProcessId(w, out uint p) == 0 || p != pid) continue;
+            if (AccessibleObjectFromWindow(w, 0xFFFFFFFC /* OBJID_CLIENT */, ref iid, out var doc) != 0
+                || doc == null || Convert.ToInt32(doc.get_accRole(0)) != Document || doc.get_accValue(0) != url) continue;
+            if (page != null) throw new InvalidOperationException("More than one document matched.");
+            page = doc;
+        }
+        return page ?? throw new InvalidOperationException("The document changed or has no accessible page.");
+    }
+
+    static bool Matches(IAccessible e, AgentElement element)
+    {
+        if (e.get_accName(0) != element.Label) return false;
+        int role = Convert.ToInt32(e.get_accRole(0));
+        if (element.Link != null ? role != Link || e.get_accValue(0) != element.Link : role is not (Button or Text))
+            return false;
+        if ((Convert.ToInt32(e.get_accState(0)) & 1 /* STATE_SYSTEM_UNAVAILABLE */) != 0 ||
+            string.IsNullOrWhiteSpace(e.get_accDefaultAction(0))) return false;
+        if (element.Frame == null) return true;
+        e.accLocation(out int x, out int y, out int width, out int height, 0);
+        return element.Frame == new AgentFrame(x, y, width, height);
+    }
+
+    static IAccessible Resolve(IAccessible page, AgentElement wanted)
+    {
+        var clock = Stopwatch.StartNew();
+        int visited = 0;
+        IAccessible? found = null;
+        void Visit(IAccessible e, int depth)
+        {
+            if (++visited > 6000 || depth > 55 || clock.ElapsedMilliseconds > 12000)
+                throw new InvalidOperationException("Accessible page is too large or slow. No action sent.");
+            if (Matches(e, wanted))
+            {
+                if (found != null) throw new InvalidOperationException("More than one matching control. Use a fresh element token.");
+                found = e;
+                return;
+            }
+            int count = e.accChildCount;
+            if (count == 0) return;
+            if (count < 0 || count > 6000 - visited) throw new InvalidOperationException("Too many child controls.");
+            var children = new object[count];
+            if (AccessibleChildren(e, 0, count, children, out int obtained) != 0 || obtained != count)
+                throw new InvalidOperationException("Page changed. Read the window again.");
+            foreach (var item in children)
+            {
+                if (item is IAccessible child) Visit(child, depth + 1);
+                if (found != null && wanted.Frame != null) return;
+            }
+        }
+        Visit(page, 0);
+        return found ?? throw new InvalidOperationException("No matching link or button. Refresh get_window_state.");
+    }
+
+    public static object Invoke(AgentTarget target, Guid desktop, AgentElement element)
+    {
+        var h = (IntPtr)target.Window;
+        if (string.IsNullOrWhiteSpace(element.Label) || string.IsNullOrWhiteSpace(element.Document))
+            throw new ArgumentException("A document and an exact label are required.");
+        AgentDesktops.Read();
+        AgentDesktops.Verify(h, target.Pid, desktop);
+        if (Desktops.OnCurrent(h)) throw new InvalidOperationException("Use Cua on the current desktop.");
+        var page = Page(h, target.Pid, element.Document);
+        // Search before disabling the frame; only hold it across the actual call.
+        var match = Resolve(page, element);
+        var guard = BackgroundWindow.Acquire(target, expected: desktop)
+            ?? throw new InvalidOperationException("The user moved to this desktop.");
+        using (guard)
+        {
+            if (!guard.Holds(h) || !Matches(match, element) || page.get_accValue(0) != element.Document
+                || Desktops.WindowDesktop(h) != desktop || Desktops.OnCurrent(h))
+                throw new InvalidOperationException("Target changed. No action sent.");
+            try { match.accDoDefaultAction(0); }
+            catch (Exception e)
+            {
+                throw new InvalidOperationException("Delivery uncertain. Check state before retrying.", e);
+            }
+        }
+        if (guard.Status != "guarded")
+            throw new InvalidOperationException($"Window status {guard.Status}. Check state before retrying.");
+        return new { sent = true, status = guard.Status, effect = "unverified", delivery = "msaa" };
+    }
+}
