@@ -77,7 +77,7 @@ static class AgentDesktops
             throw new InvalidOperationException("The window is active, busy, pinned or unavailable.");
     }
 
-    public static object Move(IntPtr hwnd, uint pid, Guid source, Guid destination)
+    public static object Move(IntPtr hwnd, uint pid, Guid source, Guid destination) => BackgroundWindow.Exclusive(hwnd, () =>
     {
         var layout = Read();
         if (layout.Find(source) == null || layout.Find(destination) is not { } to)
@@ -88,5 +88,5 @@ static class AgentDesktops
         if (Desktops.WindowDesktop(hwnd) != destination || GetWindowThreadProcessId(hwnd, out uint owner) == 0 || owner != pid)
             throw new InvalidOperationException("Could not verify the move. Read the map again before retrying.");
         return new { window_id = hwnd.ToInt64(), pid, desktop = to.Number, desktop_id = to.Id };
-    }
+    });
 }

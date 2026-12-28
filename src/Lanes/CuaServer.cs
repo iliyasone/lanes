@@ -103,7 +103,7 @@ sealed class CuaServer : IDisposable
             {
                 var plan = AgentInput.Plan(name, args);
                 if (plan.Error != null) return Error(request, plan.Error);
-                if (plan.Foreground) _pages.Clear();
+                if (plan.Foreground || name.StartsWith("browser_", StringComparison.Ordinal)) _pages.Clear();
                 if (name == "get_window_state" && args["pid"] != null && args["window_id"] != null &&
                     (bool?)args["include_accessibility_tree"] != false)
                     reading = new AgentTarget((uint)args["pid"]!, (long)args["window_id"]!);
@@ -133,12 +133,9 @@ sealed class CuaServer : IDisposable
                     }
                 }
                 if (plan.Target is { } target)
-                {
                     guard = BackgroundWindow.Acquire(target, expected: desktop, currentOnly: currentOnly);
-                    if (name == "run_steps" && (currentOnly || guard != null)) AgentInput.SingleStep(args);
-                }
             }
-            catch (Exception ex) { guard?.Dispose(); return Error(request, ex.Message); }
+            catch (Exception ex) { return Error(request, ex.Message); }
         }
 
         JsonObject reply;
@@ -193,7 +190,7 @@ sealed class CuaServer : IDisposable
                 }
                 tool["description"] = nameOfTool switch
                 {
-                    "run_steps" => Guidance + "Use one immediate {tool, args} step on another desktop or in Chromium. " +
+                    "run_steps" => Guidance + "Use one immediate {tool, args} action. Only read-only checks may be batched. " +
                         "Add observe:{} for changes. " +
                         "Use element_token from get_window_state. Automatic foreground retries are off.",
                     "launch_app" => "May interrupt the user even if minimized. Use lanes_layout and lanes_launch " +

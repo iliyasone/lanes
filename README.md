@@ -275,9 +275,9 @@ actions below need no browser extension, debugging port or extra browser.
    for a link, destination. It calls the control through Microsoft Active
    Accessibility. Verify the result before repeating an action.
 
-With Cua, supply both window identifiers for input and use one window per
-`run_steps` batch. Send one immediate action per call on another desktop or
-in Chromium, so that a swipe during a wait can't strand the rest of a batch on
+With Cua, supply both window identifiers for input. Send one immediate
+background action per call. Only read-only checks can share a `run_steps`
+batch, so that a swipe during a wait can't strand the rest of a batch on
 another desktop. For off-desktop Chromium, read `get_window_state` with
 `tree_format: "elements"` and click one top-level page token at a time. A click
 uses the same accessibility path as `lanes_invoke`. Read a fresh tree after

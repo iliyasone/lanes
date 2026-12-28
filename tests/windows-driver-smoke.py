@@ -212,14 +212,16 @@ def exercise(exe, config):
         root, _, _ = map(int, canvas.stdout.readline().split())
         target = {"pid": canvas.pid, "window_id": root}
         time.sleep(.2)
-        lanes("move_window", **target, from_id=desktops[current], to_id=dest)
-        style = gui.GetWindowLong(root, wc.GWL_EXSTYLE)
-        tool("get_window_state", **target, include_screenshot=True)
         step = {"tool": "click", "args": {"x": 260, "y": 156}}
         delayed = dict(target, session=session, steps=[step, step], delay_ms=1000)
         refusal = call(driver, "tools/call", {"name":"run_steps","arguments":delayed}, check=False)
         assert refusal["isError"] and "one immediate action" in str(refusal["content"])
         assert gui.GetWindowText(root) == "Lanes input test" and gui.IsWindowEnabled(root)
+        lanes("move_window", **target, from_id=desktops[current], to_id=dest)
+        style = gui.GetWindowLong(root, wc.GWL_EXSTYLE)
+        tool("get_window_state", **target, include_screenshot=True)
+        refusal = call(driver, "tools/call", {"name":"run_steps","arguments":delayed}, check=False)
+        assert refusal["isError"] and "one immediate action" in str(refusal["content"])
         result = tool("run_steps", **target, steps=[step], observe={})
         notes = [x.get("text", "") for x in result["content"] if x["type"] == "text"]
         assert "Lanes background window: guarded." in notes, str(notes)[:300]

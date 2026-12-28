@@ -88,7 +88,6 @@ public sealed record AgentInput(AgentTarget? Target, bool Foreground, bool HasWr
             return outer == null ? Refuse(Missing) : new(outer, false, true);
         if (args["app"] != null || args["window"] != null || args["target"] != null) return Refuse(Missing);
         if (args["steps"] is not JsonArray steps) return Refuse("Missing steps.");
-        AgentTarget? target = null;
         foreach (var entry in steps)
         {
             if (entry is not JsonObject step) return Refuse("Invalid step.");
@@ -107,17 +106,20 @@ public sealed record AgentInput(AgentTarget? Target, bool Foreground, bool HasWr
             if (a == null) return Refuse("Invalid step arguments.");
             if (Foregrounds(a) || Foregrounds(step) || a.ContainsKey(Consent))
                 return Refuse("Cannot mix background and foreground actions.");
-            var actual = TargetOf(a, outer ?? target);
+            // Even a window on the active desktop can be left behind during
+            // an in-batch delay. Only read-only checks may be batched.
+            try { SingleStep(args); }
+            catch (InvalidOperationException e) { return Refuse(e.Message); }
+            var actual = TargetOf(a, outer);
             if (actual == null) return Refuse(Missing);
-            if (target != null && target != actual) return Refuse("Send separate batches for different windows.");
-            target = actual;
             if (name != "move_cursor") a["delivery_mode"] = "background";
             if (a["target"] == null)
             {
                 a["pid"] = actual.Value.Pid;
                 a["window_id"] = actual.Value.Window;
             }
+            return new(actual, false, true);
         }
-        return new(target, false, target != null);
+        return new(null, false, false);
     }
 }

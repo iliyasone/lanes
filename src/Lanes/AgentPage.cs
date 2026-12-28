@@ -18,10 +18,10 @@ static class AgentPage
 
     const int Document = 15, Link = 30, Text = 41, Button = 43;
 
-    static IAccessible Page(IntPtr h, uint pid, string url)
+    static (IntPtr Renderer, IAccessible Document) Page(IntPtr h, uint pid, string url)
     {
         var iid = typeof(IAccessible).GUID;
-        IAccessible? page = null;
+        (IntPtr, IAccessible)? page = null;
         foreach (var w in AgentControls.Children(h))
         {
             if (ClassName(w) != "Chrome_RenderWidgetHostHWND" || !IsWindowVisible(w)
@@ -29,7 +29,7 @@ static class AgentPage
             if (AccessibleObjectFromWindow(w, 0xFFFFFFFC /* OBJID_CLIENT */, ref iid, out var doc) != 0
                 || doc == null || Convert.ToInt32(doc.get_accRole(0)) != Document || doc.get_accValue(0) != url) continue;
             if (page != null) throw new InvalidOperationException("More than one document matched.");
-            page = doc;
+            page = (w, doc);
         }
         return page ?? throw new InvalidOperationException("The document changed or has no accessible page.");
     }
@@ -85,14 +85,17 @@ static class AgentPage
         AgentDesktops.Read();
         AgentDesktops.Verify(h, target.Pid, desktop);
         if (Desktops.OnCurrent(h)) throw new InvalidOperationException("Use Cua on the current desktop.");
-        var page = Page(h, target.Pid, element.Document);
+        var (renderer, page) = Page(h, target.Pid, element.Document);
         // Search before disabling the frame; only hold it across the actual call.
         var match = Resolve(page, element);
         var guard = BackgroundWindow.Acquire(target, expected: desktop)
             ?? throw new InvalidOperationException("The user moved to this desktop.");
         using (guard)
         {
-            if (!guard.Holds(h) || !Matches(match, element) || page.get_accValue(0) != element.Document
+            // A tab can move while MSAA is walking the tree. A fresh COM
+            // proxy need not have reference equality with the old proxy.
+            if (Page(h, target.Pid, element.Document).Renderer != renderer || !IsChild(h, renderer)
+                || !guard.Holds(renderer) || !guard.Holds(h) || !Matches(match, element) || page.get_accValue(0) != element.Document
                 || Desktops.WindowDesktop(h) != desktop || Desktops.OnCurrent(h))
                 throw new InvalidOperationException("Target changed. No action sent.");
             try { match.accDoDefaultAction(0); }

@@ -103,6 +103,15 @@ sealed class BackgroundWindow : IDisposable
     internal static Mutex ReserveProcess(int pid, out bool available) =>
         new(false, $@"Global\Lanes.WindowGuard.{pid}", out available);
 
+    internal static T Exclusive<T>(IntPtr h, Func<T> action)
+    {
+        using var gate = new Mutex(false, $@"Local\Lanes.Input.{h}");
+        try { if (!gate.WaitOne(0)) throw new InvalidOperationException("Another action is in progress in this window."); }
+        catch (AbandonedMutexException) { }
+        try { return action(); }
+        finally { gate.ReleaseMutex(); }
+    }
+
     public static int Guard(string pidArg, string hwndArg, string desktopArg, string childArg)
     {
         using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
@@ -113,11 +122,7 @@ sealed class BackgroundWindow : IDisposable
             uint pid = uint.Parse(pidArg);
             IntPtr h = (IntPtr)long.Parse(hwndArg);
             Guid source = Guid.Parse(desktopArg);
-            using var gate = new Mutex(false, $@"Local\Lanes.Input.{h}");
-            try { if (!gate.WaitOne(0)) throw new InvalidOperationException("Another action is in progress in this window."); }
-            catch (AbandonedMutexException) { }
-            try { return Run(h, pid, source, (IntPtr)long.Parse(childArg), output); }
-            finally { gate.ReleaseMutex(); }
+            return Exclusive(h, () => Run(h, pid, source, (IntPtr)long.Parse(childArg), output));
         }
         catch (Exception e)
         {
