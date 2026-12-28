@@ -54,15 +54,11 @@ sealed class CuaServer : IDisposable
     // background by Cua. Use an accessibility action on the actual page.
     JsonObject Invoke(JsonObject request, JsonObject args, AgentTarget target, Guid desktop, AgentElement element, IntPtr renderer)
     {
+        var read = AgentInput.Observation(args, target);
         var result = AgentServer.Result(AgentPage.Invoke(target, desktop, element, renderer));
         result["structuredContent"] = new JsonObject { ["effect"] = "unverifiable", ["route"] = "accessibility" };
         var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = request["id"]!.DeepClone(), ["result"] = result };
-        if (args["observe"] is not JsonObject observe) return reply;
-        var read = new JsonObject { ["pid"] = target.Pid, ["window_id"] = target.Window,
-            ["session"] = args["session"]?.DeepClone(), ["tree_format"] = "elements", ["include_screenshot"] = false };
-        foreach (string key in new[] { "query", "max_elements", "max_depth", "include_screenshot", "max_image_dimension" })
-            if (observe[key] != null) read[key] = observe[key]!.DeepClone();
-        if (read["session"] == null) read.Remove("session");
+        if (read == null) return reply;
         var after = Route(new JsonObject
         {
             ["jsonrpc"] = "2.0", ["id"] = request["id"]!.DeepClone(), ["method"] = "tools/call",
@@ -150,7 +146,8 @@ sealed class CuaServer : IDisposable
             // indirect observation can revise the driver's tree without giving
             // us a replacement token set. Require another direct read.
             if (name is "run_steps" or "verify_state" or "get_accessibility_tree" ||
-                name == "get_window_state" && reading == null) _pages.Clear();
+                name == "get_window_state" && reading == null && (bool?)args["include_accessibility_tree"] != false)
+                _pages.Clear();
             _driver.StandardInput.WriteLine(request.ToJsonString());
             _driver.StandardInput.Flush();
             if (request["id"] == null) return null;

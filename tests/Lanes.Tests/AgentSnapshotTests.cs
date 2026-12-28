@@ -61,6 +61,16 @@ public class AgentSnapshotTests
     }
 
     [Fact]
+    public void ReorderingRowsCannotMakeDuplicateButtonsUnique()
+    {
+        var first = new AgentElement("https://example.org/", "Delete", null, new(1, 10, 80, 20));
+        var second = first with { Frame = new(1, 40, 80, 20) };
+        var swapped = new[] { second with { Frame = first.Frame }, first with { Frame = second.Frame } };
+        Assert.Equal(2, swapped.Count(e => e.ForLookup() == first.ForLookup()));
+        Assert.NotEqual(first.Frame, swapped[1].Frame);
+    }
+
+    [Fact]
     public void RefuseMissingRevisionEvidenceBeforeTheNativeAction()
     {
         var state = AgentSnapshot.Read(JsonNode.Parse("""{"snapshot_id":"s1","elements":[]}""")!.AsObject());

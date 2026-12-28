@@ -269,6 +269,14 @@ def exercise(exe, config):
 
         assert "stale_revision" in click_error(observe_page())
         stale = observe_page()
+        other_session = session + "-screenshot"
+        try:
+            screenshot = dict(target, session=other_session, include_accessibility_tree=False, include_screenshot=True)
+            call(driver, "tools/call", {"name":"get_window_state","arguments":screenshot})
+            assert "stale_revision" in click_error(stale)
+        finally:
+            call(driver, "tools/call", {"name":"end_session","arguments":{"session":other_session}})
+        stale = observe_page()
         assert gui.SendMessage(frame, wc.WM_APP + 4, 0, 0)
         assert "tab changed" in click_error(stale)
         stale = observe_page()

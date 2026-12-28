@@ -3,7 +3,12 @@ using System.Text.Json.Nodes;
 namespace Lanes.Core;
 
 public sealed record AgentFrame(int X, int Y, int W, int H);
-public sealed record AgentElement(string Document, string Label, string? Link, AgentFrame? Frame = null);
+public sealed record AgentElement(string Document, string Label, string? Link, AgentFrame? Frame = null)
+{
+    // Rows can reorder. Bounds can veto a moved control, never distinguish
+    // between two actions with the same name and destination.
+    public AgentElement ForLookup() => this with { Frame = null };
+}
 
 // Retain only the information needed to re-identify a control. Input contents,
 // screenshots, page source and password fields never enter this table.

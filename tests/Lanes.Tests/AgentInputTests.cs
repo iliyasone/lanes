@@ -81,6 +81,31 @@ public class AgentInputTests
     }
 
     [Fact]
+    public void ObservationIsBoundToTheActionAndKeepsCaptureOptions()
+    {
+        var args = JsonNode.Parse("""
+            {"session":"a","observe":{"pid":42,"include_accessibility_tree":false,
+             "include_screenshot":true,"max_dimension":560,"since":null}}
+            """)!.AsObject();
+        var read = AgentInput.Observation(args, new(42, 23))!;
+        Assert.Equal(23L, (long)read["window_id"]!);
+        Assert.Equal("a", (string?)read["session"]);
+        Assert.True((bool)read["include_screenshot"]!);
+        Assert.False((bool)read["include_accessibility_tree"]!);
+        Assert.Equal(560, (int)read["max_dimension"]!);
+        Assert.Null(read["since"]);
+        Assert.Null(args["observe"]!["window_id"]);
+    }
+
+    [Theory]
+    [InlineData("""{"observe":{"window_id":24}}""")]
+    [InlineData("""{"observe":{"pid":41}}""")]
+    [InlineData("""{"session":"a","observe":{"session":"b"}}""")]
+    public void RefuseConflictingObservationBeforeSendingTheAction(string json) =>
+        Assert.Throws<InvalidOperationException>(() =>
+            AgentInput.Observation(JsonNode.Parse(json)!.AsObject(), new(42, 23)));
+
+    [Fact]
     public void LaunchAndPermissionAreScopedToOneCall()
     {
         var args = JsonNode.Parse("""{"path":"editor.exe"}""")!.AsObject();

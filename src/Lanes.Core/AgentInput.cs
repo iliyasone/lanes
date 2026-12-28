@@ -46,6 +46,27 @@ public sealed record AgentInput(AgentTarget? Target, bool Foreground, bool HasWr
     static string? Text(JsonObject? obj, string name) =>
         obj?[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
+    // A native action replaces the Cua batch, so prepare its follow-up read
+    // before sending the action. Keep the driver's capture options and defaults.
+    public static JsonObject? Observation(JsonObject args, AgentTarget target)
+    {
+        if (args["observe"] == null) return null;
+        if (args["observe"] is not JsonObject observe ||
+            observe["pid"] != null && (uint)observe["pid"]! != target.Pid ||
+            observe["window_id"] != null && (long)observe["window_id"]! != target.Window ||
+            observe["session"] != null && !JsonNode.DeepEquals(observe["session"], args["session"]) ||
+            observe["app"] != null || observe["window"] != null || observe["target"] != null)
+            throw new InvalidOperationException("Observe the same window and session, or send a separate read.");
+        var read = observe.DeepClone().AsObject();
+        read["pid"] = target.Pid;
+        read["window_id"] = target.Window;
+        if (args["session"] != null) read["session"] = args["session"]!.DeepClone();
+        read["include_screenshot"] ??= false;
+        read["max_elements"] ??= 250;
+        if (!read.ContainsKey("since")) read["since"] = "latest";
+        return read;
+    }
+
     static AgentTarget? TargetOf(JsonObject a, AgentTarget? parent)
     {
         var nested = a["target"] as JsonObject;

@@ -57,6 +57,7 @@ static class AgentPage
 
     static IAccessible Resolve(IAccessible page, AgentElement wanted)
     {
+        var identity = wanted.ForLookup();
         var clock = Stopwatch.StartNew();
         int visited = 0;
         IAccessible? found = null;
@@ -66,9 +67,9 @@ static class AgentPage
                 throw new InvalidOperationException("Accessible page is too large or slow. No action sent.");
             // An embedded document has its own URL and may be a different origin.
             if (depth > 0 && Convert.ToInt32(e.get_accRole(0)) == Document) return;
-            if (Matches(e, wanted))
+            if (Matches(e, identity))
             {
-                if (found != null) throw new InvalidOperationException("More than one matching control. Use a fresh element token.");
+                if (found != null) throw new InvalidOperationException("More than one matching control. Choose a unique action.");
                 found = e;
                 return;
             }
