@@ -12,7 +12,8 @@ sealed class CuaServer : IDisposable
 {
     const string Guidance = "Start with lanes_layout for work across Windows desktops. Rows match Lanes. " +
         "Use one exact pid and window_id per call or run_steps batch. " +
-        "For Chromium on another desktop, use get_window_state with tree_format=elements and one page token per action. " +
+        "For Chromium on another desktop, use lanes_invoke or a complete unfiltered get_window_state " +
+        "with tree_format=elements, full_output=true and one page token per action. " +
         "If refused, inspect the window and find a background alternative. Never retry in the foreground automatically. ";
     const string Permission = "Only when the user explicitly requests visible control for this action. " +
         "May change focus or desktop. Defaults to false. Never use as a fallback.";
@@ -182,7 +183,7 @@ sealed class CuaServer : IDisposable
             try
             {
                 if (_pages.Count >= 16) _pages.Remove(_pages.Keys.First());
-                _pages[read] = (session, source, renderer, AgentSnapshot.Read(snapshot));
+                _pages[read] = (session, source, renderer, AgentSnapshot.Read(snapshot, args["query"] != null));
             }
             catch (Exception) { /* A partial tree remains readable, but cannot authorize a click. */ }
         }

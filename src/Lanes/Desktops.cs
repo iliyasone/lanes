@@ -55,6 +55,9 @@ static partial class Desktops
                 if (!quiet) Log.Write($"virtual desktops (Windows 10): {n}, current {GetCurrentDesktopNumber()}");
                 return n > 0;
             }
+            // Explorer may not have finished starting on the adapter's first
+            // request. The assembly resolver can only be registered once.
+            if (_library != IntPtr.Zero) return GetDesktopCount() > 0;
             string path = Path.Combine(Log.Dir, Dll);
             using (var res = Assembly.GetExecutingAssembly().GetManifestResourceStream(Dll)!)
             {

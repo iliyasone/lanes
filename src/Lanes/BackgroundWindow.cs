@@ -184,6 +184,9 @@ sealed class BackgroundWindow : IDisposable
         var held = new List<IntPtr>();
         string status = "timeout";
         long addedStyle = 0;
+        var clock = Stopwatch.StartNew();
+        var input = GetStdHandle(-10);
+        bool InFlight() => PeekNamedPipe(input, IntPtr.Zero, 0, IntPtr.Zero, out uint available, IntPtr.Zero) && available == 0;
         try
         {
             foreach (var w in targets)
@@ -212,17 +215,14 @@ sealed class BackgroundWindow : IDisposable
             if (Lost() || Popup(h) != IntPtr.Zero || Desktops.WindowDesktop(h) != source ||
                 Desktops.OnCurrent(h) || !CloakedByShell(h))
                 throw new InvalidOperationException("Window guard was not established.");
-            var clock = Stopwatch.StartNew();
             // Poll the anonymous control pipe without a blocked reader thread. EOF on
             // the parent's exit works even when there was no chance to run Dispose.
-            var input = GetStdHandle(-10);
             output.WriteLine("ready");
             long? finished = null;
             while (clock.ElapsedMilliseconds < LimitMs)
             {
                 MessageLoop.Pump(); // deliver out-of-context WinEvents on their installing thread
-                if (!PeekNamedPipe(input, IntPtr.Zero, 0, IntPtr.Zero, out uint available, IntPtr.Zero) || available > 0)
-                    finished ??= clock.ElapsedMilliseconds;
+                if (!InFlight()) finished ??= clock.ElapsedMilliseconds;
                 if (Lost() || Desktops.OnCurrent(h) || Desktops.WindowDesktop(h) != source)
                 {
                     changed = true;
@@ -264,6 +264,9 @@ sealed class BackgroundWindow : IDisposable
             UnhookWinEvent(hook);
             GC.KeepAlive(onFront);
         }
+        // A user arriving on this desktop gets the app back immediately.
+        // Keep only the move mutex until the outstanding call has returned.
+        while (changed && clock.ElapsedMilliseconds < LimitMs && InFlight()) Thread.Sleep(25);
         if (IsWindow(h) && Desktops.WindowDesktop(h) != source) changed = true;
         output.WriteLine(raised ? "foreground_changed" : changed ? "target_changed" : status);
         return 0;

@@ -37,7 +37,7 @@ static class AgentDesktops
     {
         var layout = Read();
         var windows = new List<object>();
-        var foreground = GetForegroundWindow();
+        var foreground = GetAncestor(GetForegroundWindow(), GA_ROOTOWNER);
         foreach (var hwnd in AppWindows.All().AsEnumerable().Reverse())
         {
             GetWindowThreadProcessId(hwnd, out uint pid);
@@ -51,7 +51,8 @@ static class AgentDesktops
             {
                 window_id = hwnd.ToInt64(), pid, app = process,
                 desktop = pinned ? null : desk?.Number, pinned,
-                foreground = hwnd == foreground, minimized = IsIconic(hwnd), busy = BackgroundWindow.IsHeld(hwnd),
+                foreground = GetAncestor(hwnd, GA_ROOTOWNER) == foreground, minimized = IsIconic(hwnd),
+                busy = BackgroundWindow.IsHeld(hwnd) || !IsWindowEnabled(hwnd),
                 title = includeTitles ? WindowText(hwnd) : null
             });
         }
@@ -73,7 +74,8 @@ static class AgentDesktops
             || GetWindowThreadProcessId(hwnd, out uint owner) == 0 || owner != pid
             || !AppWindows.IsAppKind(hwnd) || Desktops.WindowDesktop(hwnd) != source)
             throw new InvalidOperationException("The target window changed. Read the map again.");
-        if (hwnd == GetForegroundWindow() || BackgroundWindow.IsHeld(hwnd) || !Desktops.CanMove(hwnd))
+        if (!IsWindowEnabled(hwnd) || GetAncestor(hwnd, GA_ROOTOWNER) == GetAncestor(GetForegroundWindow(), GA_ROOTOWNER)
+            || BackgroundWindow.IsHeld(hwnd) || !Desktops.CanMove(hwnd))
             throw new InvalidOperationException("The window is active, busy, pinned or unavailable.");
     }
 

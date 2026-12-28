@@ -279,8 +279,10 @@ With Cua, supply both window identifiers for input. Send one immediate
 background action per call. Only read-only checks can share a `run_steps`
 batch, so that a swipe during a wait can't strand the rest of a batch on
 another desktop. Dragging and paced typing also require visible control.
-For off-desktop Chromium, read `get_window_state` with
-`tree_format: "elements"` and click one top-level page token at a time. A click
+For off-desktop Chromium, read `get_window_state` with `tree_format: "elements"`,
+`full_output: true` and no query. Filtered and incomplete trees are for
+observation only. Use `lanes_invoke` for a unique named control on a long page,
+or click one top-level page token at a time from a complete tree. A click
 uses the same accessibility path as `lanes_invoke`. Read a fresh tree after
 an action or batch observation. A coordinate click, address bar edit or keyboard shortcut can
 activate the browser, so the adapter refuses these on another desktop.

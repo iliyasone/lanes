@@ -5,7 +5,7 @@ using Xunit;
 public class AgentSnapshotTests
 {
     static AgentSnapshot Snapshot() => AgentSnapshot.Read(JsonNode.Parse("""
-        {"snapshot_id":"s1","ui_tree_revision":17,"elements":[
+        {"snapshot_id":"s1","ui_tree_revision":17,"elements_complete":true,"elements":[
           {"element_index":1,"role":"Edit","label":"Address","enabled":true,"element_token":"s1:1"},
           {"element_index":2,"role":"Document","value":"https://example.org/"},
           {"element_index":3,"parent_index":2,"role":"Edit","enabled":true,"element_token":"s1:3"},
@@ -41,7 +41,7 @@ public class AgentSnapshotTests
     [Theory]
     [InlineData("Edit", false)]
     [InlineData("Delete", true)]
-    public void FilteredOrTruncatedGroupsCannotStandInForTheirChildren(string label, bool truncated)
+    public void PartialTreesCannotAuthorizeEitherTheGroupOrItsVisibleChild(string label, bool truncated)
     {
         var state = JsonNode.Parse("""
             {"snapshot_id":"g","elements":[
@@ -57,14 +57,14 @@ public class AgentSnapshotTests
         var args = new JsonObject { ["element_token"] = "g:1" };
         Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", args, snapshot));
         args["element_token"] = "g:2";
-        Assert.Equal(label, AgentSnapshot.Resolve("click", args, snapshot)?.Label);
+        Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", args, snapshot));
     }
 
     [Fact]
     public void RemovingOrReorderingRowsCannotMakeObservedDuplicatesUnique()
     {
         var tree = JsonNode.Parse("""
-            {"snapshot_id":"row","elements":[
+            {"snapshot_id":"row","elements_complete":true,"elements":[
                 {"element_index":0,"role":"Document","value":"https://example.org/"},
                 {"element_index":1,"parent_index":0,"role":"Button","enabled":true,"element_token":"row:1",
                  "label":"Delete","frame":{"x":1,"y":10,"w":80,"h":20}},
@@ -79,6 +79,12 @@ public class AgentSnapshotTests
         Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", click, observed));
         click["element_token"] = "row:2";
         Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", click, observed));
+        var filtered = AgentSnapshot.Read(tree, filtered: true);
+        Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", click, filtered));
+        tree["total_element_count"] = 3;
+        var projected = AgentSnapshot.Read(tree);
+        Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", click, projected));
+        tree["total_element_count"] = 2;
         Assert.Equal("Delete", AgentSnapshot.Resolve("click", click, AgentSnapshot.Read(tree))?.Label);
     }
 
@@ -96,6 +102,7 @@ public class AgentSnapshotTests
     [InlineData("set_value", """{"element_token":"s1:7"}""")]
     [InlineData("set_value", """{"element_token":"s1:9"}""")]
     [InlineData("click", """{"element_token":"s2:4"}""")]
+    [InlineData("click", """{"element_token":"s1:5"}""")]
     [InlineData("click", """{"element_token":"s1:11"}""")]
     [InlineData("set_value", """{"element_token":"s1:13"}""")]
     [InlineData("click", """{"element_token":"s1:4","ui_tree_revision":16}""")]

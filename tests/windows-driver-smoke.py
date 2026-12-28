@@ -190,6 +190,30 @@ def exercise(exe, config):
         assert gui.GetWindowLong(h, wc.GWL_EXSTYLE) == style
         print("Recovered from closed control pipe", flush=True)
 
+        # Simulate a modal owner without ever making a real dialog foreground.
+        gui.EnableWindow(h, False)
+        try:
+            assert call(driver, "tools/call", {"name":"lanes_move_window","arguments":move}, check=False)["isError"]
+        finally:
+            gui.EnableWindow(h, True)
+        guard = start(exe, "--background-window", str(child.pid), str(h), dest, str(button))
+        try:
+            assert guard.stdout.readline().strip() == "ready"
+            # Lose the guard while its caller still has an action outstanding.
+            gui.EnableWindow(h, True)
+            for _ in range(50):
+                if gui.IsWindowEnabled(button) and gui.GetWindowLong(h, wc.GWL_EXSTYLE) == style:
+                    break
+                time.sleep(.025)
+            assert gui.IsWindowEnabled(h) and gui.IsWindowEnabled(button) and guard.poll() is None
+            blocked = call(driver, "tools/call", {"name":"lanes_move_window","arguments":move}, check=False)
+            assert blocked["isError"] and "in progress" in str(blocked["content"])
+        finally:
+            guard.stdin.close()
+            guard.wait(5)
+        assert guard.stdout.readline().strip() == "target_changed"
+        print("Returned input while still excluding moves", flush=True)
+
         guard = start(exe, "--background-window", str(child.pid), str(h), dest, str(button))
         try:
             assert guard.stdout.readline().strip() == "ready"

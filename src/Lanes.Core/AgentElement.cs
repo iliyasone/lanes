@@ -21,10 +21,14 @@ public sealed class AgentSnapshot
     AgentSnapshot(ulong? revision) => _revision = revision;
     public bool Expired => Environment.TickCount64 - _created > 90_000;
 
-    public static AgentSnapshot Read(JsonObject state)
+    public static AgentSnapshot Read(JsonObject state, bool filtered = false)
     {
         var snapshot = new AgentSnapshot((ulong?)state["ui_tree_revision"]);
         if (state["elements"] is not JsonArray elements || elements.Count > 5000) return snapshot;
+        // A missing sibling cannot prove a unique action. The driver's query
+        // can project a complete underlying walk to only a few visible rows.
+        if (filtered || (bool?)state["elements_complete"] != true || (bool?)state["truncated"] == true ||
+            (int?)state["total_element_count"] is int total && total != elements.Count) return snapshot;
         var rows = elements.OfType<JsonObject>().ToDictionary(row => (int)row["element_index"]!);
         string? TopLevelDocument(JsonObject node)
         {
@@ -72,7 +76,7 @@ public sealed class AgentSnapshot
     // value change or scroll. Unbound mouse input is never a fallback.
     public static AgentElement? Resolve(string name, JsonObject args, AgentSnapshot? snapshot)
     {
-        const string Hint = "Use the control's own token from get_window_state (tree_format: elements), or lanes_invoke. " +
+        const string Hint = "Use the control's own token from get_window_state (complete unfiltered elements, full_output: true), or lanes_invoke. " +
             "Off-desktop Chromium mouse input, browser chrome and keyboard shortcuts can activate the window.";
         if (name == "run_steps") (name, args) = AgentInput.SingleStep(args);
         if (name is "scroll" or "move_cursor") return null;
