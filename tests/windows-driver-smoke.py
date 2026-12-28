@@ -273,11 +273,11 @@ def exercise(exe, config):
         assert "tab changed" in click_error(stale)
         stale = observe_page()
         tool("run_steps", **browser, steps=[{"wait_for": {"text": "missing-test-label", "gone": True}}], observe={})
-        assert "Use one page control" in click_error(stale)
+        assert "own token from get_window_state" in click_error(stale)
         stale = observe_page()
         wrong_page = dict(browser, desktop_id=dest, label="Missing", document="https://example.net/")
         assert call(driver, "tools/call", {"name":"lanes_invoke","arguments":wrong_page}, check=False)["isError"]
-        assert "Use one page control" in click_error(stale)
+        assert "own token from get_window_state" in click_error(stale)
         print("Dropped stale page snapshots after observations and native calls", flush=True)
         assert screen["background_apps"] == ["test"]
         program = pathlib.Path(json.loads(config.read_text())["test"]["path"])

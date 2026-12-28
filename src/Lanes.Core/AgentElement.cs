@@ -21,7 +21,6 @@ public sealed class AgentSnapshot
         var snapshot = new AgentSnapshot((ulong?)state["ui_tree_revision"]);
         if (state["elements"] is not JsonArray elements || elements.Count > 5000) return snapshot;
         var rows = elements.OfType<JsonObject>().ToDictionary(row => (int)row["element_index"]!);
-        var children = rows.Values.Where(e => e["parent_index"] != null).ToLookup(e => (int)e["parent_index"]!);
         string? TopLevelDocument(JsonObject node)
         {
             string? url = null;
@@ -48,12 +47,11 @@ public sealed class AgentSnapshot
             if (TopLevelDocument(row) is not { } document) continue;
             string? role = (string?)row["role"];
             if (role == "Edit") { snapshot._edit.Add(token); continue; }
-            var item = row;
-            if (role == "Group" && children[i].Count() == 1) item = children[i].First();
-            if ((string?)item["role"] is not ("Button" or "Text" or "Hyperlink") ||
-                (string?)item["label"] is not { Length: > 0 } label || item["frame"] is not JsonObject f) continue;
-            string? link = (string?)item["role"] == "Hyperlink" ? (string?)item["value"] : null;
-            if ((string?)item["role"] == "Hyperlink" && string.IsNullOrEmpty(link)) continue;
+            // A filtered tree can omit siblings. Never infer a child action from its group.
+            if (role is not ("Button" or "Text" or "Hyperlink") ||
+                (string?)row["label"] is not { Length: > 0 } label || row["frame"] is not JsonObject f) continue;
+            string? link = role == "Hyperlink" ? (string?)row["value"] : null;
+            if (role == "Hyperlink" && string.IsNullOrEmpty(link)) continue;
             var frame = new AgentFrame((int)f["x"]!, (int)f["y"]!, (int)f["w"]!, (int)f["h"]!);
             if (frame.W > 0 && frame.H > 0) snapshot._click[token] = new(document, label, link, frame);
         }
@@ -64,7 +62,7 @@ public sealed class AgentSnapshot
     // value change or scroll. Unbound mouse input is never a fallback.
     public static AgentElement? Resolve(string name, JsonObject args, AgentSnapshot? snapshot)
     {
-        const string Hint = "Use one page control from get_window_state (tree_format: elements), or lanes_invoke. " +
+        const string Hint = "Use the control's own token from get_window_state (tree_format: elements), or lanes_invoke. " +
             "Off-desktop Chromium mouse input, browser chrome and keyboard shortcuts can activate the window.";
         if (name == "run_steps") (name, args) = AgentInput.SingleStep(args);
         if (name is "scroll" or "move_cursor") return null;

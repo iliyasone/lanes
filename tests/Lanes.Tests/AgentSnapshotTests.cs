@@ -34,8 +34,30 @@ public class AgentSnapshotTests
         Assert.Equal(new AgentElement("https://example.org/", "Buy", "https://example.org/item", new(1,2,10,20)),
             Resolve("click", """{"element_token":"s1:4","ui_tree_revision":17}"""));
         Assert.Equal(new AgentElement("https://example.org/", "Go", null, new(3,4,20,15)),
-            Resolve("run_steps", """{"steps":[{"click":{"element_token":"s1:5"}}]}"""));
+            Resolve("run_steps", """{"steps":[{"click":{"element_token":"s1:6"}}]}"""));
         Assert.Null(Resolve("run_steps", """{"steps":[{"tool":"set_value","args":{"element_token":"s1:3"}}]}"""));
+    }
+
+    [Theory]
+    [InlineData("Edit", false)]
+    [InlineData("Delete", true)]
+    public void FilteredOrTruncatedGroupsCannotStandInForTheirChildren(string label, bool truncated)
+    {
+        var state = JsonNode.Parse("""
+            {"snapshot_id":"g","elements":[
+                {"element_index":0,"role":"Document","value":"https://example.org/"},
+                {"element_index":1,"parent_index":0,"role":"Group","enabled":true,"element_token":"g:1"},
+                {"element_index":2,"parent_index":1,"role":"Button","enabled":true,"element_token":"g:2",
+                 "frame":{"x":10,"y":12,"w":52,"h":15}}]}
+            """)!.AsObject();
+        state["elements"]![2]!["label"] = label;
+        state["truncated"] = truncated;
+        state["elements_complete"] = false;
+        var snapshot = AgentSnapshot.Read(state);
+        var args = new JsonObject { ["element_token"] = "g:1" };
+        Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", args, snapshot));
+        args["element_token"] = "g:2";
+        Assert.Equal(label, AgentSnapshot.Resolve("click", args, snapshot)?.Label);
     }
 
     [Fact]
