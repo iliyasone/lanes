@@ -18,6 +18,7 @@ sealed class CuaServer : IDisposable
     const string Permission = "Only when the user explicitly requests visible control for this action. " +
         "May change focus or desktop. Defaults to false. Never use as a fallback.";
     readonly Process _driver;
+    readonly CuaCursor _cursor;
     readonly StreamWriter _output;
     // Only the latest read of a window can authorize a click, even when two
     // agents on this connection observe and act on it in different sessions.
@@ -37,11 +38,13 @@ sealed class CuaServer : IDisposable
         if (grantProfile) { start.ArgumentList.Add("--grant"); start.ArgumentList.Add("existing-profile"); }
         _driver = Process.Start(start) ?? throw new IOException("Cannot start Cua Driver.");
         _driver.StandardInput.NewLine = "\n";
+        _cursor = new CuaCursor(_driver.Id);
     }
 
     public void Dispose()
     {
         _driver.StandardInput.Close();
+        _cursor.Dispose();
         _driver.Dispose();
     }
 
@@ -93,6 +96,7 @@ sealed class CuaServer : IDisposable
         BackgroundWindow? guard = null;
         AgentTarget? reading = null;
         AgentTarget? local = null;
+        AgentInput? input = null;
         IntPtr renderer = IntPtr.Zero;
         Guid? desktop = null;
         bool currentOnly = false;
@@ -100,7 +104,7 @@ sealed class CuaServer : IDisposable
         {
             try
             {
-                var plan = AgentInput.Plan(name, args);
+                var plan = input = AgentInput.Plan(name, args);
                 if (plan.Error != null) return Error(request, plan.Error);
                 if (plan.Foreground || name.StartsWith("browser_", StringComparison.Ordinal)) _pages.Clear();
                 if (name == "get_window_state" && args["pid"] != null && args["window_id"] != null &&
@@ -156,6 +160,9 @@ sealed class CuaServer : IDisposable
 
         JsonObject? Exchange()
         {
+            // Reads never move the cursor. An explicitly visible action has no
+            // background target and releases any previous desktop constraint.
+            if (input is { HasWrites: true }) _cursor.Follow(input.Target);
             // A batch can observe windows other than its action target. An
             // indirect observation can revise the driver's tree without giving
             // us a replacement token set. Require another direct read.

@@ -5,6 +5,16 @@ public class AgentCursorsTests
 {
     const int W = 400, H = 300;
 
+    [Theory]
+    [InlineData(true, false, false, false, true)]
+    [InlineData(true, false, true, false, false)]
+    [InlineData(true, false, true, true, true)]
+    [InlineData(false, false, false, true, false)]
+    [InlineData(true, true, false, false, false)]
+    [InlineData(true, true, true, true, false)]
+    public void A_cursor_stays_with_its_window(bool visible, bool minimized, bool cloaked, bool overview, bool shown) =>
+        Assert.Equal(shown, AgentCursors.ShowLayer(visible, minimized, cloaked, overview));
+
     static uint[] Picture(params (int X, int Y, int W, int H, uint Colour)[] blocks)
     {
         // Black and opaque, as Windows hands an empty window over.
