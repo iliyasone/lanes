@@ -16,7 +16,9 @@ static class AgentPage
     [DllImport("oleacc.dll")] static extern int AccessibleChildren(IAccessible parent, int first, int count,
         [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)] object[] children, out int obtained);
 
-    const int Document = 15, Link = 30, Text = 41, Button = 43;
+    // Chromium exposes a switch as a Button with a UIA toggle action, but as
+    // ROLE_SYSTEM_CHECKBUTTON through MSAA, the interface used to invoke it.
+    const int Document = 15, Link = 30, Text = 41, Button = 43, CheckButton = 44;
 
     static IEnumerable<IntPtr> Renderers(IntPtr h, uint pid) => AgentControls.Children(h).Where(w =>
         ClassName(w) == "Chrome_RenderWidgetHostHWND" && IsWindowVisible(w)
@@ -46,7 +48,7 @@ static class AgentPage
     {
         if (e.get_accName(0) != element.Label) return false;
         int role = Convert.ToInt32(e.get_accRole(0));
-        if (element.Link != null ? role != Link || e.get_accValue(0) != element.Link : role is not (Button or Text))
+        if (element.Link != null ? role != Link || e.get_accValue(0) != element.Link : role is not (Button or CheckButton or Text))
             return false;
         if ((Convert.ToInt32(e.get_accState(0)) & 1 /* STATE_SYSTEM_UNAVAILABLE */) != 0 ||
             string.IsNullOrWhiteSpace(e.get_accDefaultAction(0))) return false;
@@ -83,7 +85,7 @@ static class AgentPage
                 if (item is IAccessible child) Visit(child, depth + 1);
         }
         Visit(page, 0);
-        return found ?? throw new InvalidOperationException("No matching link or button. Refresh get_window_state.");
+        return found ?? throw new InvalidOperationException("No matching link, button or switch. Refresh get_window_state.");
     }
 
     public static object Invoke(AgentTarget target, Guid desktop, AgentElement element, IntPtr? observed = null)

@@ -356,6 +356,11 @@ def exercise(exe, config):
             assert gui.GetWindowText(handle) == "Page action received" and gui.IsWindowEnabled(handle)
             assert lanes("layout")["current_desktop"] == current
             print("One native accessibility action on the matching document", flush=True)
+            page["label"] = "Switch"
+            assert lanes("invoke", **page, document="https://example.org/")["delivery"] == "msaa"
+            assert gui.GetWindowText(handle) == "Toggle received" and gui.IsWindowEnabled(handle)
+            assert gui.GetForegroundWindow() != handle and lanes("layout")["current_desktop"] == current
+            print("One toggle on the matching document without activation", flush=True)
         finally:
             if gui.IsWindow(handle):
                 gui.PostMessage(handle, wc.WM_CLOSE, 0, 0)

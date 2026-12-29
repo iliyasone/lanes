@@ -272,8 +272,8 @@ actions below need no browser extension, debugging port or extra browser.
 3. On another desktop, `lanes_controls` lists ordinary Win32 push buttons and
    writable text fields. Use `lanes_control` to click or replace text. For a
    Chromium page, use `lanes_invoke` with the exact document URL, label and,
-   for a link, destination. It calls the control through Microsoft Active
-   Accessibility. Verify the result before repeating an action.
+   for a link, destination. It calls buttons, switches and links through
+   Microsoft Active Accessibility. Verify the result before repeating an action.
 
 With Cua, supply both window identifiers for input. Send one immediate
 background action per call. Only read-only checks can share a `run_steps`
