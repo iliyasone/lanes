@@ -40,7 +40,7 @@ static class AgentServer
             new { app = text, to_id = id }, ["app", "to_id"]);
         yield return Tool("lanes_invoke",
             "Invoke a named off-desktop Chromium page control with Windows accessibility. Use the exact Document " +
-            "value and button text or hyperlink label from get_window_state. For links supply the exact link value. " +
+            "value and button, switch or hyperlink label from get_window_state. For links supply the exact link value. " +
             "Works below the fold. Never uses the address bar, real pointer, extension or browser debugging.",
             new { window_id = number, pid = number, desktop_id = id, document = text, label = text, link = text },
             ["window_id", "pid", "desktop_id", "document", "label"]);

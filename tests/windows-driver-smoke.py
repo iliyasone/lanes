@@ -14,6 +14,8 @@ import win32api
 import win32con as wc
 import win32event
 import win32gui as gui
+import win32process
+import win32com.client
 
 
 def fixture():
@@ -122,6 +124,33 @@ def open_driver(exe, env=None):
     tools = call(driver, "tools/list", {})["tools"]
     assert {"lanes_layout", "lanes_move_window", "get_window_state"} <= {t["name"] for t in tools}
     return driver
+
+
+def cursor_layer(driver):
+    # Locate only the driver spawned by our test, not another agent's layer.
+    wmi = win32com.client.GetObject("winmgmts:")
+    pids = {p.ProcessId for p in wmi.ExecQuery(
+        "SELECT ProcessId FROM Win32_Process WHERE Name='cua-driver.exe' AND ParentProcessId=%d" % driver.pid)}
+    h = 0
+    while True:
+        h = gui.FindWindowEx(0, h, "Cua.AgentCursorOverlay", None)
+        assert h, "Missing test driver's cursor layer"
+        if win32process.GetWindowThreadProcessId(h)[1] in pids:
+            return h
+
+
+def expect_clip(layer, clipped):
+    region = ctypes.windll.gdi32.CreateRectRgn(0, 0, 1, 1)
+    assert region
+    try:
+        for _ in range(60):
+            kind = ctypes.windll.user32.GetWindowRgn(layer, region)
+            if gui.IsWindow(layer) and kind == (wc.NULLREGION if clipped else 0):
+                return
+            time.sleep(.025)
+        raise AssertionError("Cursor region %d, expected clipped=%s" % (kind, clipped))
+    finally:
+        ctypes.windll.gdi32.DeleteObject(region)
 
 
 def run(exe):
@@ -267,6 +296,17 @@ def exercise(exe, config):
         assert gui.GetWindowLong(root, wc.GWL_EXSTYLE) == style
         assert gui.GetForegroundWindow() != root and lanes("layout")["current_desktop"] == current
         print("Cua run_steps verified without WM_ACTIVATEAPP", flush=True)
+        layer = cursor_layer(driver)
+        expect_clip(layer, True)
+        # Move only our own target. Without another cursor action it must
+        # reappear on return and disappear on departure.
+        lanes("move_window", **target, from_id=dest, to_id=desktops[current])
+        expect_clip(layer, False)
+        lanes("move_window", **target, from_id=desktops[current], to_id=dest)
+        expect_clip(layer, True)
+        assert gui.GetWindowText(root) == "Canvas received"
+        assert gui.GetForegroundWindow() != root and lanes("layout")["current_desktop"] == current
+        print("Cursor follows its window off desktop and back", flush=True)
         chromium = start(sys.executable, str(pathlib.Path(__file__).resolve()), "--fixture", "--chromium")
         frame = int(chromium.stdout.readline().split()[0])
         steps = [{"wait_for": {"text": "Example"}}, {"click": {"x": 260, "y": 156}}]
@@ -356,6 +396,11 @@ def exercise(exe, config):
             assert gui.GetWindowText(handle) == "Page action received" and gui.IsWindowEnabled(handle)
             assert lanes("layout")["current_desktop"] == current
             print("One native accessibility action on the matching document", flush=True)
+            page["label"] = "Switch"
+            assert lanes("invoke", **page, document="https://example.org/")["delivery"] == "msaa"
+            assert gui.GetWindowText(handle) == "Toggle received" and gui.IsWindowEnabled(handle)
+            assert gui.GetForegroundWindow() != handle and lanes("layout")["current_desktop"] == current
+            print("One toggle on the matching document without activation", flush=True)
         finally:
             if gui.IsWindow(handle):
                 gui.PostMessage(handle, wc.WM_CLOSE, 0, 0)

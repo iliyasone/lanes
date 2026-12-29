@@ -127,7 +127,9 @@ are on, in the middle: what is above and below you reads at a glance.
 [Cua Driver](https://github.com/trycua/cua) has a cursor of its own. The overview shows it on
 the picture of the desktop the agent works on, moving as the agent moves it, and on the window
 itself when that desktop's windows are the ones spread out. It goes about 15 seconds after the
-agent's last move, when the driver hides it.
+agent's last move, when the driver hides it. With the Lanes adapter, switching
+away hides the cursor along with its window. Switch back while the cursor is
+still active and it is in the same place.
 
 ![An agent's orange cursor on the desktop it works on](docs/screenshots/4e-agent-cursor.png)
 
@@ -272,8 +274,8 @@ actions below need no browser extension, debugging port or extra browser.
 3. On another desktop, `lanes_controls` lists ordinary Win32 push buttons and
    writable text fields. Use `lanes_control` to click or replace text. For a
    Chromium page, use `lanes_invoke` with the exact document URL, label and,
-   for a link, destination. It calls the control through Microsoft Active
-   Accessibility. Verify the result before repeating an action.
+   for a link, destination. It calls buttons, switches and links through
+   Microsoft Active Accessibility. Verify the result before repeating an action.
 
 With Cua, supply both window identifiers for input. Send one immediate
 background action per call. Only read-only checks can share a `run_steps`
@@ -346,8 +348,9 @@ click it.
   the same undocumented interface the Settings app uses. If a future Windows breaks that,
   open Settings → Touchpad once and Windows reloads them.
 - Windows' own Task View still sees one row of desktops.
-- With several agents at work at once in windows that overlap, all their cursors may show on the
-  desktop of the front one: their driver draws them in one window.
+- Cua draws all the cursors of one driver process in a single window. When
+  sessions share a driver, the last window the agent acts on determines which
+  desktop shows that layer. In the overview overlapping windows can share a cursor.
 - A window that is on every desktop ("Show this window on all desktops") gets its shadow back
   a moment after each switch.
 - The taskbar button of an app with several windows cannot be dragged to another place: Lanes
@@ -387,7 +390,9 @@ click it.
   `Lanes.Core` has the steps.
   `AgentWindows.cs` finds the agents' cursors in the driver's own see-through window, which it
   keeps right over the window its agent works in, and `Engine.Agents.cs` shows them in the
-  overview; `AgentCursors.cs` in `Lanes.Core` picks them out of its picture.
+  overview. `AgentCursors.cs` in `Lanes.Core` picks them out of its picture.
+  In the MCP adapter `CuaCursor.cs` listens for Windows visibility changes and
+  clips only its own driver's cursor layer when the target disappears.
   `AltTab.cs` is Alt+Tab, on a thread of its own: it takes its keys from the Win+Tab
   keyboard hook (`WinTab.cs`, which also takes Win+Ctrl+arrows), keeps the order apps were used in from a WinEvent hook, and
   draws its row of icons; `AppSwitch.cs` in `Lanes.Core` orders and groups the apps.
