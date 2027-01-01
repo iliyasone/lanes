@@ -10,7 +10,7 @@ from PIL import Image, ImageSequence
 
 def load(path):
     with Image.open(path) as im:
-        return im.convert("RGB")
+        return im.convert("RGBA")
 
 
 def pack(folder):
@@ -33,11 +33,11 @@ def pack(folder):
     out = folder / f"{folder.name}.webp"
     try:
         frames[0].save(out, save_all=True, append_images=frames[1:], duration=durations,
-                       loop=0, lossless=True, quality=30, method=1)
+                       loop=0, lossless=True, exact=True, quality=30, method=1)
         with Image.open(out) as packed:
             count = 0
             for i, im in enumerate(ImageSequence.Iterator(packed)):
-                if i >= len(frames) or im.convert("RGB").tobytes() != frames[i].tobytes():
+                if i >= len(frames) or im.convert("RGBA").tobytes() != frames[i].tobytes():
                     raise ValueError(f"{folder.name}: frame {i} differs after packing")
                 count += 1
         if count != len(frames):
