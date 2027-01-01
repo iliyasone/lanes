@@ -13,6 +13,6 @@ Start with `lanes_layout`. Use the Lanes connection for the entire job. A separa
 
 ## When the user needs to act
 
-For a human step such as signing in, stop input and check the window's current desktop. In T3 Code, get the current thread's title and pin state with `t3_thread_list`. Immediately before drawing attention, pin this thread with `t3_thread_organize` and verify the pin. Skip pinning if already pinned. This applies to any authorized visible control too.
+For a human step such as signing in, stop input and check the window's current desktop. In T3 Code find `currentThreadId` in `t3_thread_list`. Immediately before drawing attention, call `t3_thread_organize(action: "pin")` yourself and verify the pin. Skip this if already pinned. Do this before any authorized foreground action too.
 
-Call `lanes_request_attention` once with the exact window, desktop ID, thread title and one short instruction in the user's language. Keep secrets out of both lines. If unavailable, give the location in chat and leave focus alone. Wait for the user. On completion, cancellation or failure, remove only the pin you added. Read the window again before resuming.
+Call `lanes_request_attention` once with the exact window, desktop ID and a short `reason` in the user's language. If offered, pass the current thread's bare `t3-thread://` URL as `lanes_thread`. Otherwise pass `thread_title`. Keep secrets out of both lines. If unavailable, give the location in the pinned chat and leave focus alone. Wait for the user. Once answered or cancelled, unpin only if you added the pin. Read the window again before resuming.

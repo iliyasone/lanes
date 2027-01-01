@@ -109,17 +109,24 @@ static class AgentDesktops
         if (!IsIconic(h) && Desktops.Current != to.Id)
         {
             for (int i = 0; i < 12 && !Hidden() && Desktops.Current != to.Id; i++) Thread.Sleep(25);
-            Verify(h, pid, to.Id);
-            var first = First();
-            if (first != h && first != IntPtr.Zero && Hidden())
+            // Explorer may still insert a newly cloaked window into the
+            // destination stack. Check again after that first composition.
+            for (int attempt = 0; attempt < 3 && Hidden(); attempt++)
             {
+                if (attempt > 0) Thread.Sleep(50);
+                var first = First();
+                if (first == h && attempt > 0) break;
+                if (first == h || first == IntPtr.Zero) continue;
                 // HWND_TOP can leave the window below a cloaked neighbor.
                 // Insert immediately above it, without entering the topmost band.
+                Verify(h, pid, to.Id);
+                if (!Hidden() || (GetWindowLongPtr(first, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0) break;
                 var after = GetWindow(first, 3 /* GW_HWNDPREV */);
-                if ((GetWindowLongPtr(after, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0) after = IntPtr.Zero;
+                if (after != IntPtr.Zero && (GetWindowLongPtr(after, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0)
+                    after = IntPtr.Zero;
                 const uint noOwnerZOrder = 0x0200, async = 0x4000;
-                if (SetWindowPos(h, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | noOwnerZOrder | async))
-                    for (int i = 0; i < 8 && First() != h; i++) Thread.Sleep(20);
+                if (!SetWindowPos(h, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | noOwnerZOrder | async)) break;
+                if (attempt == 2) Thread.Sleep(50);
             }
         }
         bool front = First() == h;

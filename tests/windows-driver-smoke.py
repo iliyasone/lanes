@@ -139,7 +139,7 @@ def open_driver(exe, env=None):
                                 "clientInfo": {"name": "lanes-smoke", "version": "1"}})
     call(driver, "notifications/initialized", {})
     tools = call(driver, "tools/list", {})["tools"]
-    assert {"lanes_layout", "lanes_move_window", "get_window_state"} <= {t["name"] for t in tools}
+    assert {"lanes_layout", "lanes_move_window", "lanes_request_attention", "get_window_state"} <= {t["name"] for t in tools}
     return driver
 
 
@@ -181,6 +181,31 @@ def run(exe):
                         pathlib.Path(__file__).with_name("LaunchFixture.cs")], check=True, timeout=12)
         config = pathlib.Path(temp) / "agent-apps.json"
         config.write_text(json.dumps({"test": {"path": str(program)}}), encoding="utf-8")
+        # A local verifier stands in for T3. Never request focus during this test.
+        check = pathlib.Path(temp) / "pin.py"
+        check.write_text('import sys\nif sys.argv[2].endswith("1"): print("Pinned")\n')
+        driver = open_driver(exe, dict(os.environ, LANES_T3_PIN_CHECK=str(check)))
+        try:
+            tools = {t["name"]: t["inputSchema"] for t in call(driver, "tools/list", {})["tools"]}
+            assert "lanes_thread" in tools["lanes_request_attention"]["required"]
+            assert "lanes_thread" in tools["launch_app"]["properties"]
+            prefix = "t3-thread://v2/11111111-1111-1111-1111-111111111111/22222222-2222-2222-2222-22222222222"
+            args = dict(pid=0, window_id=0, desktop_id=prefix[-35:] + "1", reason="Sign in")
+
+            def refusal(name, **kw):
+                reply = call(driver, "tools/call", {"name": name, "arguments": kw}, check=False)
+                assert reply["isError"]
+                return reply["structuredContent"]["error"]
+
+            assert "Pin this thread" in refusal("lanes_request_attention", **args, thread_title="Unverified")
+            assert "not verified" in refusal("lanes_request_attention", **args, lanes_thread=prefix+"2")
+            assert "Target changed" in refusal("lanes_request_attention", **args, lanes_thread=prefix+"1")
+            assert "lanes_request_attention" in refusal("bring_to_front", pid=0, lanes_allow_focus=True)
+            assert "not verified" in refusal("launch_app", lanes_allow_focus=True, lanes_thread=prefix+"2")
+            print("Required a verified T3 pin before a handoff or visible control", flush=True)
+        finally:
+            driver.stdin.close()
+            driver.wait(5)
         exercise(exe, config)
 
 
@@ -332,7 +357,8 @@ def exercise(exe, config):
         assert gui.GetWindowText(h) == "Lanes input test" and gui.GetWindowText(root) == "Lanes input test"
         print("Restacked two windows on one hidden desktop without activation", flush=True)
         style = gui.GetWindowLong(root, wc.GWL_EXSTYLE)
-        tool("get_window_state", **target, include_screenshot=True)
+        read = tool("get_window_state", **target, include_screenshot=True)
+        assert read["structuredContent"]["lanes"] == dict(desktop=other, desktop_id=dest, current=False)
         refusal = call(driver, "tools/call", {"name":"run_steps","arguments":delayed}, check=False)
         assert refusal["isError"] and "one immediate action" in str(refusal["content"])
         result = tool("run_steps", **target, steps=[step], observe={})
@@ -356,6 +382,11 @@ def exercise(exe, config):
                 time.sleep(.025)
             assert gui.GetWindowRect(layer)[:2] == (before[0]+dx, before[1]+dy), (before, gui.GetWindowRect(layer))
             expect_clip(layer, True)
+            if dx == 57:
+                # The agent cannot reuse a click based on the old placement.
+                stale = dict(target, session=session, steps=[step])
+                refusal = call(driver, "tools/call", {"name":"run_steps","arguments":stale}, check=False)
+                assert refusal["isError"] and "Window moved" in str(refusal["content"])
         print("Cursor followed the exact window through three position changes", flush=True)
         # Move only our own target. Without another cursor action it must
         # reappear on return and disappear on departure.

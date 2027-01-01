@@ -133,6 +133,13 @@ or move it to another desktop and the cursor goes with it.
 
 ![An agent's orange cursor on the desktop it works on](docs/screenshots/4e-agent-cursor.png)
 
+**When an agent needs you.** Lanes can take you straight to the window with
+the usual slide. A small notice shows the calling thread and the step it
+needs from you. It lets clicks through and disappears on its own or when
+you leave the window.
+
+![A T3 thread asks for sign-in on the Research desktop](docs/screenshots/agent-attention.png)
+
 The icons on your desktop stay where they are as the fingers start and fade as the overview
 opens.
 
@@ -285,7 +292,9 @@ actions below need no browser extension, debugging port or extra browser.
    for a link, destination. It calls buttons, switches and links through
    Microsoft Active Accessibility. Verify the result before repeating an action.
 4. If the user moves your window, find the same ID and PID and refresh its
-   state. Discard old coordinates and tokens. Pause if the user takes over.
+   state. A targeted `get_window_state` reports the desktop again. A move
+   since that read can invalidate a pending click. Discard old coordinates
+   and tokens. Pause if the user takes over.
 
 When only the user can continue, stop input. In T3 Code, pin the calling
 thread with `t3_thread_organize` and check its pin with `t3_thread_list`.
@@ -295,6 +304,29 @@ directly to that desktop, brings the requested window forward and briefly
 shows the thread and the human step. It needs the running tray app. If the
 window moved or a gesture is in progress, refresh the map and leave focus
 alone. Remove only a pin you added, when the request ends.
+
+**Verified T3 pins.** For a shared T3 adapter, set `LANES_T3_PIN_CHECK` to the
+absolute path of [the pin verifier](scripts/verify-t3-pin.py). It needs Python
+3 on PATH. Beside it put a private `t3-hosts.json` mapping each trusted T3
+environment ID to its SSH route. An empty array selects the local PC.
+
+```json
+{
+  "11111111-1111-1111-1111-111111111111": [],
+  "22222222-2222-2222-2222-222222222222": ["workstation"]
+}
+```
+
+In this mode pass the current thread's `t3-thread://v2/…/…` URL from
+`t3_thread_list` as `lanes_thread` in place of `thread_title`. The verifier
+reads the title and pin of that thread from T3's local SQLite projection in
+read-only mode. Remote checks use Python 3 over existing noninteractive SSH
+connections with known host keys. Set `LANES_T3_SSH` to an SSH executable
+such as Git for Windows' `usr\bin\ssh.exe` if the system client hangs when
+reading from a pipe. If the check fails, the window stays put.
+Visible Cua actions also need `lanes_thread`. Use `lanes_request_attention`
+for bringing a window forward. The agent manages the pin through T3's own
+tools. The verifier cannot change it.
 
 With Cua, supply both window identifiers for input. Send one immediate
 background action per call. Only read-only checks can share a `run_steps`

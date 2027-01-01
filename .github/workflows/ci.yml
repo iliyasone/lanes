@@ -23,6 +23,7 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - run: dotnet test tests/Lanes.Tests -c Release
+      - run: python tests/test_t3_pin.py
       - name: Build
         run: dotnet publish src/Lanes -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o out
       - name: Screen at 1920x1080, like the laptop it is made for

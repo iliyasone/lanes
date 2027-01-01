@@ -11,7 +11,7 @@
     <RootNamespace>Lanes</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
     <ApplicationIcon>../../assets/icon.ico</ApplicationIcon>
     <NoWarn>CA1416</NoWarn>
   </PropertyGroup>

@@ -35,7 +35,7 @@ static class AgentServer
         var number = new { type = "integer", minimum = 1 };
         var id = new { type = "string", format = "uuid" };
         var text = new { type = "string", minLength = 1 };
-        yield return Tool("lanes_request_attention",
+        var handoff = Tool("lanes_request_attention",
             "Only for a step the user must do in this window. Stop input. In T3 Code pin the calling thread with " +
             "t3_thread_organize and verify with t3_thread_list first. Switches once with Lanes and shows the " +
             "thread title and one short instruction. Wait for the user. Remove only your temporary pin afterwards.",
@@ -43,6 +43,15 @@ static class AgentServer
                 thread_title = new { type = "string", minLength = 1, maxLength = 200 },
                 reason = new { type = "string", minLength = 1, maxLength = 120, description = "One human step in the user's language. No secrets." } },
             ["window_id", "pid", "desktop_id", "thread_title", "reason"]);
+        if (ThreadPin.Required)
+        {
+            var schema = handoff["inputSchema"]!;
+            var props = schema["properties"]!.AsObject();
+            props.Remove("thread_title");
+            props[ThreadPin.Link] = JsonSerializer.SerializeToNode(ThreadPin.Schema);
+            schema["required"] = new JsonArray("window_id", "pid", "desktop_id", ThreadPin.Link, "reason");
+        }
+        yield return handoff;
         yield return Tool("lanes_launch",
             "Start a locally registered Win32 app on another desktop. Select its name from background_apps in " +
             "lanes_layout. Prefer empty_desktop_id. Check front_on_desktop. Does not duplicate a running app.",
@@ -56,7 +65,7 @@ static class AgentServer
         yield return Tool("lanes_move_window",
             "Move one authorized background window without switching desktops. Use both GUIDs from a fresh lanes_layout. " +
             "On a hidden destination put it in front without activating it. Use the same ID twice to uncover a new " +
-            "window already there. Verify front_on_desktop. Do not move a window the user moved back.",
+            "window already there. Verify front_on_desktop. Follow the user's moves without undoing them.",
             new { window_id = number, pid = number, from_id = id, to_id = id },
             ["window_id", "pid", "from_id", "to_id"]);
         yield return Tool("lanes_controls",
@@ -87,7 +96,7 @@ static class AgentServer
             {
                 "lanes_layout" => AgentDesktops.Layout(args["include_titles"]?.GetValue<bool>() ?? false, (string?)args["app"]),
                 "lanes_request_attention" => new AttentionTarget((IntPtr)(long)args["window_id"]!, (uint)args["pid"]!,
-                    Guid.Parse((string)args["desktop_id"]!)).Show(AgentAttention.Create((string?)args["thread_title"], (string?)args["reason"])),
+                    Guid.Parse((string)args["desktop_id"]!)).Show(AgentAttention.Create(ThreadPin.Title(args), (string?)args["reason"])),
                 "lanes_launch" => AgentLaunch.Start((string)args["app"]!, Guid.Parse((string)args["to_id"]!)),
                 "lanes_invoke" => AgentPage.Invoke(new AgentTarget((uint)args["pid"]!, (long)args["window_id"]!),
                     Guid.Parse((string)args["desktop_id"]!),

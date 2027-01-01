@@ -24,6 +24,7 @@ sealed class CuaServer : IDisposable
     // Only the latest read of a window can authorize a click, even when two
     // agents on this connection observe and act on it in different sessions.
     readonly Dictionary<AgentTarget, (string Session, Guid Desktop, IntPtr Renderer, AgentSnapshot? Snapshot, string? LocalId)> _pages = new();
+    readonly Dictionary<(string Session, AgentTarget Target), (Guid Desktop, Native.RECT Rect)> _positions = new();
 
     public CuaServer(StreamWriter output, bool grantProfile)
     {
@@ -92,7 +93,10 @@ sealed class CuaServer : IDisposable
         }
         string session = (string?)args["session"] ?? "";
         if (name == "end_session")
+        {
             foreach (var key in _pages.Where(p => p.Value.Session == session).Select(p => p.Key).ToArray()) _pages.Remove(key);
+            foreach (var key in _positions.Keys.Where(k => k.Session == session).ToArray()) _positions.Remove(key);
+        }
 
         BackgroundWindow? guard = null;
         AgentTarget? reading = null;
@@ -107,6 +111,13 @@ sealed class CuaServer : IDisposable
             {
                 var plan = input = AgentInput.Plan(name, args);
                 if (plan.Error != null) return Error(request, plan.Error);
+                if (ThreadPin.Required && plan.Foreground)
+                {
+                    if (name == "bring_to_front")
+                        return Error(request, "Use lanes_request_attention with the exact window and desktop. " + ThreadPin.Hint);
+                    ThreadPin.Title(args);
+                }
+                args.Remove(ThreadPin.Link);
                 if (plan.Foreground || name.StartsWith("browser_", StringComparison.Ordinal)) _pages.Clear();
                 if (name == "get_window_state" && args["pid"] != null && args["window_id"] != null &&
                     (bool?)args["include_accessibility_tree"] != false)
@@ -152,6 +163,13 @@ sealed class CuaServer : IDisposable
                 }
                 if (plan.Target is { } target)
                 {
+                    if (_positions.TryGetValue((session, target), out var seen))
+                    {
+                        var h = (IntPtr)target.Window;
+                        if (!Native.GetWindowRect(h, out var frame) || !frame.Equals(seen.Rect) ||
+                            Desktops.WindowDesktop(h) != seen.Desktop)
+                            return Error(request, "Window moved. Refresh lanes_layout and get_window_state for the same pid and window_id. Leave it where the user put it.");
+                    }
                     guard = BackgroundWindow.Acquire(target, expected: desktop, currentOnly: currentOnly);
                     if (guard == null) local = target;
                 }
@@ -211,7 +229,10 @@ sealed class CuaServer : IDisposable
             }
             catch (Exception) { /* A partial tree remains readable, but cannot authorize a click. */ }
         }
-        if (method == "initialize") result["instructions"] = Guidance + (string?)result["instructions"];
+        // The raw driver suggests retrying refused background input in the
+        // foreground. Its server-wide instructions conflict with this adapter.
+        if (method == "initialize") result["instructions"] = Guidance +
+            "Use the same session label throughout. Send one immediate action and check its effect.";
         if (method == "tools/list" && result["tools"] is JsonArray tools)
         {
             foreach (var tool in tools.OfType<JsonObject>())
@@ -223,6 +244,7 @@ sealed class CuaServer : IDisposable
                     continue;
                 props[AgentInput.Consent] = new JsonObject
                     { ["type"] = "boolean", ["default"] = false, ["description"] = Permission };
+                if (ThreadPin.Required) props[ThreadPin.Link] = JsonSerializer.SerializeToNode(ThreadPin.Schema);
                 props.Remove("foreground_fallback");
                 if (props["delivery_mode"] is JsonObject mode)
                 {
@@ -236,6 +258,7 @@ sealed class CuaServer : IDisposable
                         "Use element_token from get_window_state. Automatic foreground retries are off.",
                     "launch_app" => "May interrupt the user even if minimized. Use lanes_layout and lanes_launch " +
                         "for background work. Only launch directly if the user asked for visible control.",
+                    "bring_to_front" when ThreadPin.Required => "Use lanes_request_attention instead. " + ThreadPin.Hint,
                     "run_script" or "replay_trajectory" or "bring_to_front" => "May interrupt the user. " +
                         "Use run_steps for background work. " + (string?)tool["description"],
                     _ => Guidance + (string?)tool["description"]
@@ -247,6 +270,27 @@ sealed class CuaServer : IDisposable
         if (result["content"] is JsonArray content)
         {
             void Note(string note) => content.Add(new JsonObject { ["type"] = "text", ["text"] = note });
+            if (name == "get_window_state" && result["isError"]?.GetValue<bool>() != true &&
+                args["pid"] is JsonValue proc && proc.TryGetValue<uint>(out uint process) &&
+                args["window_id"] is JsonValue handle && handle.TryGetValue<long>(out long window))
+            {
+                var h = (IntPtr)window;
+                try
+                {
+                    var map = AgentDesktops.Read();
+                    if (Native.GetWindowThreadProcessId(h, out uint pid) != 0 && pid == process &&
+                        Native.GetWindowRect(h, out var rect) && map.Find(Desktops.WindowDesktop(h)) is { } at)
+                    {
+                        if (_positions.Count >= 64) _positions.Remove(_positions.Keys.First());
+                        _positions[(session, new AgentTarget(pid, window))] = (at.Id, rect);
+                        var location = new { desktop = at.Number, desktop_id = at.Id, current = at.Number == map.CurrentDesktop };
+                        Note("Lanes " + JsonSerializer.Serialize(location));
+                        if (result["structuredContent"] is JsonObject observed)
+                            observed["lanes"] = JsonSerializer.SerializeToNode(location);
+                    }
+                }
+                catch (Exception) { Note("Lanes layout unavailable. Ask lanes_layout for current state."); }
+            }
             if (name == "list_windows")
             {
                 try

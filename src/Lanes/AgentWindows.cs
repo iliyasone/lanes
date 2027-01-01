@@ -6,7 +6,7 @@ namespace Lanes;
 
 // A cursor of an agent at work: where it is on the screen, the window it works in and that
 // window's place, the driver's window it is drawn in, and its picture.
-sealed record AgentCursor(RECT At, IntPtr Window, RECT Frame, IntPtr Layer, uint[] Picture);
+sealed record AgentCursor(RECT At, IntPtr Window, RECT Frame, IntPtr Layer, RECT LayerBounds, uint[] Picture);
 
 // Agents that work in windows through Cua Driver do it with a cursor of their own, drawn in one
 // see-through window over the whole screen. The adapter marks it with its exact target.
@@ -48,7 +48,7 @@ static class AgentWindows
                 {
                     var at = new RECT(r.Left + c.X, r.Top + c.Y, r.Left + c.X + c.W, r.Top + c.Y + c.H);
                     if (Under(from, at) is var (window, frame))
-                        list.Add(new AgentCursor(at, window, frame, from, AgentCursors.Cut(pixels, width, c)));
+                        list.Add(new AgentCursor(at, window, frame, from, r, AgentCursors.Cut(pixels, width, c)));
                 }
             });
         }

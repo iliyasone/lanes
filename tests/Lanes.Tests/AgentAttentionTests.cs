@@ -4,6 +4,18 @@ using Xunit;
 public class AgentAttentionTests
 {
     [Fact]
+    public void The_verifier_gets_only_two_canonical_identifiers()
+    {
+        var environment = Guid.NewGuid();
+        var thread = Guid.NewGuid();
+        string link = $"t3-thread://v2/{environment}/{thread}";
+        Assert.Equal((environment, thread), AgentAttention.ThreadIds(link));
+        foreach (string? invalid in new[] { null, "true", thread.ToString(), link + "?pin", link + "\n",
+            $"t3-thread://v2/{Guid.Empty}/{thread}", $"t3-thread://v2/{environment}/../../example" })
+            Assert.Throws<ArgumentException>(() => AgentAttention.ThreadIds(invalid));
+    }
+
+    [Fact]
     public void The_handoff_keeps_both_lines_in_the_users_language()
     {
         var a = AgentAttention.Create("  Вход в почту ", " Подтвердите вход. ");

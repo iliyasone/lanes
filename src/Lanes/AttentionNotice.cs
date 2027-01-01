@@ -13,7 +13,7 @@ sealed class AttentionNotice : Form
     readonly float _scale;
     readonly Font _heading, _body;
     readonly System.Windows.Forms.Timer _timer = new() { Interval = 75 };
-    readonly Rectangle _instruction;
+    readonly Rectangle _title, _instruction;
     int Px(int units) => (int)Math.Round(units * _scale);
     const TextFormatFlags Line = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis;
 
@@ -46,9 +46,12 @@ sealed class AttentionNotice : Form
         _body = new Font(UiFont("Segoe UI Variable Text"), Px(14), GraphicsUnit.Pixel);
         var work = Screen.FromHandle(window).WorkingArea;
         int width = Math.Min(Px(410), work.Width - Px(32));
+        int heading = TextRenderer.MeasureText(note.ThreadTitle, _heading, new Size(width - Px(66), 0),
+            Line | TextFormatFlags.WordBreak).Height;
+        _title = new Rectangle(Px(48), Px(14), width - Px(66), Math.Clamp(heading, Px(20), Px(82)));
         int height = TextRenderer.MeasureText(note.Reason, _body, new Size(width - Px(36), 0),
             Line | TextFormatFlags.WordBreak).Height;
-        _instruction = new Rectangle(Px(18), Px(44), width - Px(36), Math.Clamp(height, Px(20), Px(80)));
+        _instruction = new Rectangle(Px(18), _title.Bottom + Px(7), width - Px(36), Math.Clamp(height, Px(20), Px(80)));
         int total = _instruction.Bottom + Px(16);
         Bounds = new Rectangle(work.Right - width - Px(16), work.Bottom - total - Px(16), width, total);
         Opacity = 0.99; // layered + transparent lets clicks pass to the app
@@ -78,10 +81,8 @@ sealed class AttentionNotice : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         var tag = _light ? Color.FromArgb(87, 62, 165) : Color.FromArgb(196, 176, 255);
-        var flags = Line | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
-        TextRenderer.DrawText(e.Graphics, "T3", _heading, new Rectangle(Px(18), Px(12), Px(28), Px(24)), tag, flags);
-        TextRenderer.DrawText(e.Graphics, _note.ThreadTitle, _heading,
-            new Rectangle(Px(48), Px(12), Width - Px(66), Px(24)), ForeColor, flags);
+        TextRenderer.DrawText(e.Graphics, "T3", _heading, new Rectangle(Px(18), _title.Top, Px(28), Px(24)), tag, Line);
+        TextRenderer.DrawText(e.Graphics, _note.ThreadTitle, _heading, _title, ForeColor, Line | TextFormatFlags.WordBreak);
         TextRenderer.DrawText(e.Graphics, _note.Reason, _body, _instruction,
             _light ? Color.FromArgb(60, 60, 68) : Color.FromArgb(225, 225, 230), Line | TextFormatFlags.WordBreak);
     }

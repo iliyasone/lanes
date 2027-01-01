@@ -22,7 +22,7 @@ sealed partial class Engine
     sealed class AgentPicture
     {
         public Thumbnail Thumb = null!, Over = null!;
-        public Native.RECT Frame;
+        public Native.RECT Frame, LayerBounds;
         public bool Placed;
     }
 
@@ -78,7 +78,8 @@ sealed partial class Engine
                 Log.Write($"overview: an agent works on desktop {Desktops.IndexOf(desktop) + 1}, in {AppWindows.AppName(c.Window)}");
             }
             bool same = m.Cursor is { } had && had.At.Width == c.At.Width && had.Picture.AsSpan().SequenceEqual(c.Picture);
-            if (m.Desktop != desktop || m.Cursor == null || !m.Cursor.Frame.Equals(c.Frame)) _redraw = true;
+            if (m.Desktop != desktop || m.Cursor == null || !m.Cursor.Frame.Equals(c.Frame) ||
+                !m.Cursor.LayerBounds.Equals(c.LayerBounds)) _redraw = true;
             m.Desktop = desktop;
             (m.Cursor, m.ToX, m.ToY) = (c, x, y);
             if (same) continue;
@@ -114,13 +115,15 @@ sealed partial class Engine
         if (m?.Cursor is not { } c) return;
         // Over the window's picture: registered after it, and again whenever that one is or the
         // window has moved.
-        if (o.AgentPictures.TryGetValue(window.Handle, out var p) && (p.Over != page.Thumbs[i] || p.Thumb.Window != c.Layer || !p.Frame.Equals(c.Frame)))
+        if (o.AgentPictures.TryGetValue(window.Handle, out var p) && (p.Over != page.Thumbs[i] ||
+            p.Thumb.Window != c.Layer || !p.Frame.Equals(c.Frame) || !p.LayerBounds.Equals(c.LayerBounds)))
         {
             p.Thumb.Dispose();
             p = null;
         }
         if (p == null)
-            o.AgentPictures[window.Handle] = p = new AgentPicture { Thumb = new Thumbnail(_overlay.Handle, c.Layer, c.Frame), Over = page.Thumbs[i], Frame = c.Frame };
+            o.AgentPictures[window.Handle] = p = new AgentPicture { Thumb = new Thumbnail(_overlay.Handle, c.Layer, c.Frame),
+                Over = page.Thumbs[i], Frame = c.Frame, LayerBounds = c.LayerBounds };
         p.Thumb.Place((float)b.X, (float)b.Y, (float)b.W, (float)b.H, opacity * m.Alpha, clip);
         p.Placed = true;
     }
