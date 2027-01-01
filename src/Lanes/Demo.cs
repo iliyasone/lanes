@@ -718,14 +718,18 @@ static class Demo
         if (GetForegroundWindow() != browser) throw new Exception("demo Chrome is not ready");
         SendKeys.SendWait("^t");
         await Task.Delay(1100);
-        var here = Desktops.Current;
-        var there = Desktops.All().First(d => d != here);
-        Desktops.MoveWindow(browser, there);
-        await Task.Delay(1000);
+        // Keep the new tab where Chrome created it. As in the real case the
+        // user is on another desktop before the background call starts.
+        var there = Desktops.Current;
+        var here = Desktops.All().First(d => d != there);
+        Desktops.Switch(here);
+        await Task.Delay(1600);
         Native.GetWindowThreadProcessId(browser, out uint pid);
         var previous = GetForegroundWindow();
-        if (pid == 0 || Desktops.WindowDesktop(browser) != there || Desktops.OnCurrent(browser) || previous == browser)
-            throw new Exception("demo Chrome not on hidden desktop");
+        if (pid == 0 || Desktops.Current != here || Desktops.WindowDesktop(browser) != there ||
+            Desktops.OnCurrent(browser) || previous == browser || !Native.CloakedByShell(browser))
+            throw new Exception($"demo Chrome not on hidden desktop (current={Desktops.Current == here}," +
+                $" destination={Desktops.WindowDesktop(browser) == there}, cloaked={Native.CloakedByShell(browser)})");
         bool activated = false;
         ForegroundEvent record = (_, _, _, _, _, _, _) => activated = true;
         var hook = SetWinEventHook(3, 3, IntPtr.Zero, record, pid, 0, 0);
@@ -744,6 +748,8 @@ static class Demo
             Log.Write("Chrome New Tab refused before dispatch, no foreground event");
         }
         finally { UnhookWinEvent(hook); GC.KeepAlive(record); }
+        Desktops.Switch(there);
+        await Task.Delay(600);
     }
 
     // Alt+Tab with Alt held through two Tabs: the switcher's panel, then the app picked in front.
