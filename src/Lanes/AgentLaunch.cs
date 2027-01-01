@@ -106,7 +106,7 @@ static class AgentLaunch
             ShowWindowAsync(h, SW_SHOWNOACTIVATE);
             Wait(() => !IsIconic(h) && IsWindowVisible(h) && CloakedByShell(h) && !Desktops.OnCurrent(h)
                 && Desktops.WindowDesktop(h) == destination);
-            return new { pid, window_id = h.ToInt64(), desktop = to.Number, desktop_id = destination };
+            return AgentDesktops.Place(h, pid, to);
         });
     }
 }

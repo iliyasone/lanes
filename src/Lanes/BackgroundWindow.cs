@@ -41,10 +41,11 @@ sealed class BackgroundWindow : IDisposable
     delegate void WinEvent(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
 
     readonly Process _worker;
+    readonly IntPtr _enabledOwner;
     bool _done;
     public string Status { get; private set; } = "unverified";
 
-    BackgroundWindow(Process worker) => _worker = worker;
+    BackgroundWindow(Process worker, IntPtr enabledOwner) => (_worker, _enabledOwner) = (worker, enabledOwner);
 
     public static BackgroundWindow? Acquire(AgentTarget target, IntPtr child = default, Guid? expected = null,
         bool currentOnly = false)
@@ -70,7 +71,8 @@ sealed class BackgroundWindow : IDisposable
             RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true,
             ArgumentList = { "--background-window", target.Pid.ToString(), target.Window.ToString(), desktop.ToString(), child.ToString() }
         };
-        var guard = new BackgroundWindow(Process.Start(start) ?? throw new IOException("Cannot start Lanes helper."));
+        var guard = new BackgroundWindow(Process.Start(start) ?? throw new IOException("Cannot start Lanes helper."),
+            child == IntPtr.Zero ? IntPtr.Zero : h);
         try
         {
             var ready = guard._worker.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
@@ -94,7 +96,8 @@ sealed class BackgroundWindow : IDisposable
     }
 
     public bool Holds(IntPtr hwnd) =>
-        !_done && !_worker.HasExited && GetProp(hwnd, Marker) == (IntPtr)_worker.Id && !IsWindowEnabled(hwnd);
+        !_done && !_worker.HasExited && GetProp(hwnd, Marker) == (IntPtr)_worker.Id &&
+        IsWindowEnabled(hwnd) == (hwnd == _enabledOwner);
 
     internal static bool IsHeld(IntPtr h) => GetProp(h, Marker) != IntPtr.Zero;
 
@@ -131,9 +134,8 @@ sealed class BackgroundWindow : IDisposable
         }
     }
 
-    // Disabling just the parent is insufficient. In particular a posted click
-    // on a classic BUTTON can still put the child in the foreground. Never
-    // disable every control of a form: address just that control by handle.
+    // On a form, address just the one native control by handle. A classic
+    // BUTTON can still activate itself if only the parent is disabled.
     static List<IntPtr> Targets(IntPtr root, IntPtr child, uint pid)
     {
         var targets = new List<IntPtr> { root };
@@ -172,6 +174,10 @@ sealed class BackgroundWindow : IDisposable
         if (Desktops.OnCurrent(h) || Desktops.Current == source || IsHungAppWindow(h) || !IsWindowEnabled(h))
             throw new InvalidOperationException("The target is in use, unresponsive or has a modal dialog.");
         var targets = Targets(h, child, pid);
+        // A native button's handler may enter a modal loop and stay there
+        // past the send timeout. Leave the owner enabled so the application
+        // alone owns its disable/enable pair. NOACTIVATE still covers the frame.
+        bool KeepEnabled(IntPtr w) => w == h && child != IntPtr.Zero;
         var marker = (IntPtr)Environment.ProcessId;
         bool raised = false, changed = false;
         WinEvent onFront = (_, _, window, _, _, _, _) =>
@@ -197,7 +203,7 @@ sealed class BackgroundWindow : IDisposable
                     throw new InvalidOperationException("Window changed before input.");
                 if (GetProp(w, Marker) != IntPtr.Zero || !SetProp(w, Marker, marker))
                     throw new InvalidOperationException("Window cannot be guarded at this integrity level.");
-                if (EnableWindow(w, false)) // nonzero means it was already disabled
+                if (!KeepEnabled(w) && EnableWindow(w, false)) // nonzero means it was already disabled
                 {
                     RemoveProp(w, Marker);
                     throw new InvalidOperationException("Window was already disabled.");
@@ -211,7 +217,7 @@ sealed class BackgroundWindow : IDisposable
             // holder. Keep protecting the frame until the call has settled.
             bool Lost() => (GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64() & InputStyle) != InputStyle ||
                 held.Any(w => (w == h || w == child) && (!IsWindow(w) || GetProp(w, Marker) != marker ||
-                    IsWindowEnabled(w) || w != h && !IsChild(h, w)));
+                    IsWindowEnabled(w) != KeepEnabled(w) || w != h && !IsChild(h, w)));
             if (Lost() || Popup(h) != IntPtr.Zero || Desktops.WindowDesktop(h) != source ||
                 Desktops.OnCurrent(h) || !CloakedByShell(h))
                 throw new InvalidOperationException("Window guard was not established.");
@@ -245,10 +251,9 @@ sealed class BackgroundWindow : IDisposable
             foreach (var w in held)
             {
                 if (GetProp(w, Marker) != marker) continue;
-                if (GetWindowThreadProcessId(w, out uint owner) != 0 && owner == pid && !IsWindowEnabled(w))
+                if (w == h && Popup(h) is var p && p != IntPtr.Zero && !OwnedTool(h, p)) changed = true;
+                if (!KeepEnabled(w) && GetWindowThreadProcessId(w, out uint owner) != 0 && owner == pid && !IsWindowEnabled(w))
                 {
-                    var p = w == h ? Popup(h) : IntPtr.Zero;
-                    if (p != IntPtr.Zero && !OwnedTool(h, p)) changed = true;
                     EnableWindow(w, true);
                     if (GetProp(w, Marker) == marker && !IsWindowEnabled(w)) changed = true;
                 }

@@ -9,6 +9,16 @@ public sealed record AgentLayout(int CurrentDesktop, AgentDesktop[][] Rows)
 {
     public AgentDesktop? Find(Guid id) => Rows.SelectMany(row => row).FirstOrDefault(d => d.Id == id);
 
+    // Prefer a free neighbor in this lane. A filtered app search must still
+    // count other apps when choosing a desktop.
+    public Guid? EmptyDesktop(IReadOnlySet<int> occupied)
+    {
+        var all = Rows.SelectMany(row => row);
+        var here = all.Single(d => d.Number == CurrentDesktop);
+        return all.Where(d => d.Number != CurrentDesktop && !occupied.Contains(d.Number))
+            .OrderBy(d => Math.Abs(d.Row - here.Row)).ThenBy(d => Math.Abs(d.Offset)).FirstOrDefault()?.Id;
+    }
+
     public static AgentLayout Read(string saved, IReadOnlyList<Guid> system, Guid current)
     {
         if (current == Guid.Empty || !system.Contains(current) || system.Contains(Guid.Empty)

@@ -51,6 +51,15 @@ public class AgentLayoutTests
     }
 
     [Fact]
+    public void EmptyDesktopPrefersOurLaneAndNeverOffersTheCurrentOne()
+    {
+        var map = AgentLayout.Read(Map().Save(), ids, ids[0]);
+        Assert.Equal(ids[2], map.EmptyDesktop(new HashSet<int>()));
+        Assert.Equal(ids[3], map.EmptyDesktop(new HashSet<int> { 2, 3 }));
+        Assert.Null(map.EmptyDesktop(new HashSet<int> { 2, 3, 4, 5 }));
+    }
+
+    [Fact]
     public void NoInventedDestinationsWhileWindowsOrLanesIsUpdating()
     {
         var map = Map();

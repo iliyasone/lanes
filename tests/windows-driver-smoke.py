@@ -21,9 +21,10 @@ import win32com.client
 def fixture():
     count = 0
     activated = False
+    confirm = False
 
     def messages(h, msg, wp, lp):
-        nonlocal count, activated, renderer
+        nonlocal count, activated, renderer, confirm
         if msg == wc.WM_ACTIVATEAPP and wp:
             activated = True
             gui.SetWindowText(h, "Unexpected activation")
@@ -33,6 +34,22 @@ def fixture():
         if msg == wc.WM_COMMAND and wp & 0xffff == 100:
             count += 1
             gui.SetWindowText(button, "Received %d" % count)
+            if confirm:
+                # The owner's modal loop outlives SendMessageTimeout. A real
+                # dialog would also take focus, so use a nonactivating popup.
+                confirm = False
+                enabled = gui.IsWindowEnabled(h)
+                gui.EnableWindow(h, False)
+                popup = gui.SendMessage(h, wc.WM_APP + 3, 0, 0)
+                until = time.monotonic() + 8
+                while gui.IsWindow(popup) and time.monotonic() < until:
+                    gui.PumpWaitingMessages()
+                    time.sleep(.01)
+                if enabled:
+                    gui.EnableWindow(h, True)
+            return 0
+        if msg == wc.WM_APP + 5:
+            confirm = True
             return 0
         if msg == wc.WM_APP + 3:
             # The caller creates this popup during a guard. It is modeless and
@@ -184,7 +201,8 @@ def exercise(exe, config):
         screen = lanes("layout")
         desktops = {d["number"]: d["id"] for row in screen["rows"] for d in row}
         current = screen["current_desktop"]
-        other = next(n for n in desktops if n != current)
+        other = next((n for n in desktops if desktops[n] == screen.get("empty_desktop_id")),
+                     next(n for n in desktops if n != current))
         print("Layout", [[d["number"] for d in row] for row in screen["rows"]], "current", current, flush=True)
         child = start(sys.executable, str(pathlib.Path(__file__).resolve()), "--fixture")
         h, button, edit = map(int, child.stdout.readline().split())
@@ -202,7 +220,7 @@ def exercise(exe, config):
         try:
             ack = guard.stdout.readline().strip()
             assert ack == "ready", ack
-            assert not gui.IsWindowEnabled(h) and not gui.IsWindowEnabled(button)
+            assert gui.IsWindowEnabled(h) and not gui.IsWindowEnabled(button)
             assert gui.GetWindowLong(h, wc.GWL_EXSTYLE) & wc.WS_EX_NOACTIVATE
             assert gui.IsWindowEnabled(edit)
             assert any(w["window_id"] == h and w["busy"] for w in lanes("layout")["windows"])
@@ -229,7 +247,7 @@ def exercise(exe, config):
         try:
             assert guard.stdout.readline().strip() == "ready"
             # Lose the guard while its caller still has an action outstanding.
-            gui.EnableWindow(h, True)
+            gui.EnableWindow(button, True)
             for _ in range(50):
                 if gui.IsWindowEnabled(button) and gui.GetWindowLong(h, wc.GWL_EXSTYLE) == style:
                     break
@@ -266,6 +284,23 @@ def exercise(exe, config):
         assert lanes("control", **args, control_id=button, action="click")["status"] == "guarded"
         assert control_text(button) == "Received 1", "button did not receive exactly one click"
         print("One button click", flush=True)
+        gui.SendMessage(h, wc.WM_APP + 5, 0, 0)
+        dialog = dict(args, control_id=button, action="click")
+        result = call(driver, "tools/call", {"name":"lanes_control","arguments":dialog}, check=False)
+        assert result["isError"] and "uncertain" in str(result["content"])
+        popup = gui.GetWindow(h, 6)  # GW_ENABLEDPOPUP
+        assert popup and popup != h and gui.GetWindow(popup, wc.GW_OWNER) == h
+        try:
+            assert not gui.IsWindowEnabled(h) and gui.IsWindowEnabled(button)
+            assert gui.GetWindowLong(h, wc.GWL_EXSTYLE) == style
+        finally:
+            gui.PostMessage(popup, wc.WM_CLOSE, 0, 0)
+        for _ in range(60):
+            if gui.IsWindowEnabled(h):
+                break
+            time.sleep(.025)
+        assert gui.IsWindowEnabled(h) and control_text(button) == "Received 2"
+        print("Only the dialog re-enabled its owner after a send timeout", flush=True)
         value = "Фоновый ввод"
         assert lanes("control", **args, control_id=edit, action="set_value", value=value)["status"] == "guarded"
         assert control_text(edit) == value
@@ -284,7 +319,18 @@ def exercise(exe, config):
         refusal = call(driver, "tools/call", {"name":"run_steps","arguments":delayed}, check=False)
         assert refusal["isError"] and "one immediate action" in str(refusal["content"])
         assert gui.GetWindowText(root) == "Lanes input test" and gui.IsWindowEnabled(root)
-        lanes("move_window", **target, from_id=desktops[current], to_id=dest)
+        second = lanes("move_window", **target, from_id=desktops[current], to_id=dest)
+        assert second["front_on_desktop"], [(w["window_id"] in [root, h], w["front_on_desktop"],
+            bool(gui.GetWindowLong(w["window_id"], wc.GWL_EXSTYLE) & wc.WS_EX_TOPMOST)) for w in
+            lanes("layout")["windows"] if w.get("desktop") == other]
+        def in_front(window):
+            return next(w["front_on_desktop"] for w in lanes("layout")["windows"] if w["window_id"] == window)
+        assert in_front(root) and not in_front(h)
+        assert lanes("move_window", pid=child.pid, window_id=h, from_id=dest, to_id=dest)["front_on_desktop"]
+        assert in_front(h) and not in_front(root)
+        assert lanes("move_window", **target, from_id=dest, to_id=dest)["front_on_desktop"]
+        assert gui.GetWindowText(h) == "Lanes input test" and gui.GetWindowText(root) == "Lanes input test"
+        print("Restacked two windows on one hidden desktop without activation", flush=True)
         style = gui.GetWindowLong(root, wc.GWL_EXSTYLE)
         tool("get_window_state", **target, include_screenshot=True)
         refusal = call(driver, "tools/call", {"name":"run_steps","arguments":delayed}, check=False)
@@ -298,6 +344,19 @@ def exercise(exe, config):
         print("Cua run_steps verified without WM_ACTIVATEAPP", flush=True)
         layer = cursor_layer(driver)
         expect_clip(layer, True)
+        get_prop = ctypes.windll.user32.GetPropW
+        assert get_prop(layer, "Lanes.AgentWindow") == root and get_prop(layer, "Lanes.AgentPid") == canvas.pid
+        x, y = gui.GetWindowRect(root)[:2]
+        before = gui.GetWindowRect(layer)[:2]
+        for dx, dy in [(57, 28), (10, -5), (0, 0)]:
+            gui.SetWindowPos(root, 0, x + dx, y + dy, 0, 0, wc.SWP_NOSIZE | wc.SWP_NOZORDER | wc.SWP_NOACTIVATE)
+            for _ in range(60):
+                if gui.GetWindowRect(layer)[:2] == (before[0]+dx, before[1]+dy):
+                    break
+                time.sleep(.025)
+            assert gui.GetWindowRect(layer)[:2] == (before[0]+dx, before[1]+dy), (before, gui.GetWindowRect(layer))
+            expect_clip(layer, True)
+        print("Cursor followed the exact window through three position changes", flush=True)
         # Move only our own target. Without another cursor action it must
         # reappear on return and disappear on departure.
         lanes("move_window", **target, from_id=dest, to_id=desktops[current])
@@ -381,6 +440,7 @@ def exercise(exe, config):
         try:
             assert gui.GetWindowText(handle) == "Hidden launch test"
             assert opened["desktop"] == other and gui.IsWindowVisible(handle) and not gui.IsIconic(handle)
+            assert opened["front_on_desktop"] and in_front(handle)
             assert lanes("layout")["current_desktop"] == current
             for invalid in [{"app":"test","to_id":dest},{"app":"missing","to_id":dest}]:
                 assert call(driver, "tools/call", {"name":"lanes_launch","arguments":invalid}, check=False)["isError"]

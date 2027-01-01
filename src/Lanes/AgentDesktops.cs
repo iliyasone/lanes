@@ -37,21 +37,24 @@ static class AgentDesktops
     {
         var layout = Read();
         var windows = new List<object>();
+        var occupied = new HashSet<int>();
         var foreground = GetAncestor(GetForegroundWindow(), GA_ROOTOWNER);
         foreach (var hwnd in AppWindows.All().AsEnumerable().Reverse())
         {
             GetWindowThreadProcessId(hwnd, out uint pid);
-            string process = Path.GetFileNameWithoutExtension(QueryProcessInfo(pid).Path) ?? "";
-            if (process.Length == 0) process = AppWindows.AppName(hwnd);
-            if (!string.IsNullOrEmpty(app) && !process.Contains(app, StringComparison.OrdinalIgnoreCase)) continue;
             var desk = layout.Find(Desktops.WindowDesktop(hwnd));
             bool pinned = Desktops.IsPinned(hwnd);
             if (!IsWindow(hwnd) || GetWindowThreadProcessId(hwnd, out uint owner) == 0 || owner != pid) continue;
+            bool minimized = IsIconic(hwnd);
+            bool front = !pinned && !minimized && desk != null && occupied.Add(desk.Number);
+            string process = Path.GetFileNameWithoutExtension(QueryProcessInfo(pid).Path) ?? "";
+            if (process.Length == 0) process = AppWindows.AppName(hwnd);
+            if (!string.IsNullOrEmpty(app) && !process.Contains(app, StringComparison.OrdinalIgnoreCase)) continue;
             windows.Add(new
             {
                 window_id = hwnd.ToInt64(), pid, app = process,
                 desktop = pinned ? null : desk?.Number, pinned,
-                foreground = GetAncestor(hwnd, GA_ROOTOWNER) == foreground, minimized = IsIconic(hwnd),
+                foreground = GetAncestor(hwnd, GA_ROOTOWNER) == foreground, minimized, front_on_desktop = front,
                 busy = BackgroundWindow.IsHeld(hwnd) || !IsWindowEnabled(hwnd),
                 title = includeTitles ? WindowText(hwnd) : null
             });
@@ -61,6 +64,7 @@ static class AgentDesktops
         return new
         {
             layout.CurrentDesktop,
+            empty_desktop_id = layout.EmptyDesktop(occupied),
             background_apps = AgentLaunch.Names(),
             rows = layout.Rows.Select(row => row.Select(d =>
                 new { d.Number, d.Id, name = Desktops.Name(d.Id), d.Offset, d.Left, d.Right, d.Up, d.Down })),
@@ -89,6 +93,38 @@ static class AgentDesktops
         for (int i = 0; i < 12 && Desktops.WindowDesktop(hwnd) != destination; i++) Thread.Sleep(25);
         if (Desktops.WindowDesktop(hwnd) != destination || GetWindowThreadProcessId(hwnd, out uint owner) == 0 || owner != pid)
             throw new InvalidOperationException("Could not verify the move. Read the map again before retrying.");
-        return new { window_id = hwnd.ToInt64(), pid, desktop = to.Number, desktop_id = to.Id };
+        return Place(hwnd, pid, to);
     });
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, int cmd);
+
+    // A window can be in front of its neighbors on a hidden desktop without
+    // becoming the foreground window. Never restack the user's current desktop.
+    internal static object Place(IntPtr h, uint pid, AgentDesktop to)
+    {
+        IntPtr First() => AppWindows.All().LastOrDefault(w => !IsIconic(w) && Desktops.WindowDesktop(w) == to.Id
+            && !Desktops.IsPinned(w));
+        bool Hidden() => !IsIconic(h) && !Desktops.OnCurrent(h) && Desktops.Current != to.Id &&
+            Desktops.WindowDesktop(h) == to.Id && CloakedByShell(h);
+        if (!IsIconic(h) && Desktops.Current != to.Id)
+        {
+            for (int i = 0; i < 12 && !Hidden() && Desktops.Current != to.Id; i++) Thread.Sleep(25);
+            Verify(h, pid, to.Id);
+            var first = First();
+            if (first != h && first != IntPtr.Zero && Hidden())
+            {
+                // HWND_TOP can leave the window below a cloaked neighbor.
+                // Insert immediately above it, without entering the topmost band.
+                var after = GetWindow(first, 3 /* GW_HWNDPREV */);
+                if ((GetWindowLongPtr(after, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0) after = IntPtr.Zero;
+                const uint noOwnerZOrder = 0x0200, async = 0x4000;
+                if (SetWindowPos(h, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | noOwnerZOrder | async))
+                    for (int i = 0; i < 8 && First() != h; i++) Thread.Sleep(20);
+            }
+        }
+        bool front = First() == h;
+        if (GetWindowThreadProcessId(h, out uint owner) == 0 || owner != pid || Desktops.WindowDesktop(h) != to.Id)
+            throw new InvalidOperationException("The window changed. Check lanes_layout before retrying.");
+        return new { window_id = h.ToInt64(), pid, desktop = to.Number, desktop_id = to.Id, front_on_desktop = front };
+    }
 }

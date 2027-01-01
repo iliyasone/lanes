@@ -44,9 +44,19 @@ static class Demo
                 await Task.Delay(400);
             }
 
+            // A human step, requested from another desktop. Use the same
+            // window checks and registered message as an external MCP client.
+            var handoff = Application.OpenForms.Cast<Form>().First(f => f.Text == "Research").Handle;
+            var target = new AttentionTarget(handoff, (uint)Environment.ProcessId, research);
+            await Task.Run(() => target.Show(AgentAttention.Create("Review the launch brief", "Sign in to open the shared document.")));
+            await Task.Delay(500);
+            if (Desktops.Current != research || GetForegroundWindow() != handoff)
+                throw new Exception("agent handoff did not land on the requested window");
+            engine.Screenshot(Path.Combine(dir, "agent-attention.png"));
+            Log.Write("agent handoff verified");
+
             // Windows' own pill right after a switch, then Lanes' copy of it during a swipe:
             // both say the same, in the same place, and the log compares them.
-            Desktops.Switch(research);
             await Task.Delay(2800);
             Desktops.Switch(editor);
             await Task.Delay(350);

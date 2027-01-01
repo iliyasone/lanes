@@ -5,6 +5,13 @@ public class AgentCursorsTests
 {
     const int W = 400, H = 300;
 
+    [Fact]
+    public void The_cursor_tracks_a_drag_across_monitors_until_the_next_action()
+    {
+        Assert.Equal((-3200, 100), AgentCursors.LayerOrigin(-1920, -40, 100, 10, -1180, 150));
+        Assert.Equal((-1920, -40), AgentCursors.LayerOrigin(-1920, -40, -1180, 150, -1180, 150));
+    }
+
     [Theory]
     [InlineData(true, false, false, false, true)]
     [InlineData(true, false, true, false, false)]

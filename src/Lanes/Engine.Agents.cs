@@ -69,7 +69,8 @@ sealed partial class Engine
             var desktop = Desktops.WindowDesktop(c.Window);
             if (desktop == Guid.Empty) desktop = _current;
             double x = (c.At.Left + c.At.Right) / 2.0, y = (c.At.Top + c.At.Bottom) / 2.0;
-            var m = left.Where(a => a.Desktop == desktop).MinBy(a => Math.Abs(a.ToX - x) + Math.Abs(a.ToY - y));
+            var m = left.Where(a => a.Cursor?.Layer == c.Layer && a.Cursor.Window == c.Window)
+                .MinBy(a => Math.Abs(a.ToX - x) + Math.Abs(a.ToY - y));
             if (m != null) left.Remove(m);
             else
             {
@@ -77,7 +78,8 @@ sealed partial class Engine
                 Log.Write($"overview: an agent works on desktop {Desktops.IndexOf(desktop) + 1}, in {AppWindows.AppName(c.Window)}");
             }
             bool same = m.Cursor is { } had && had.At.Width == c.At.Width && had.Picture.AsSpan().SequenceEqual(c.Picture);
-            if (m.Cursor?.Window != c.Window || !m.Cursor.Frame.Equals(c.Frame)) _redraw = true;
+            if (m.Desktop != desktop || m.Cursor == null || !m.Cursor.Frame.Equals(c.Frame)) _redraw = true;
+            m.Desktop = desktop;
             (m.Cursor, m.ToX, m.ToY) = (c, x, y);
             if (same) continue;
             using var pixels = new Pixels(c.At.Width, c.At.Height, opaque: false);

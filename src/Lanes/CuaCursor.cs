@@ -14,6 +14,7 @@ sealed class CuaCursor : IDisposable
     readonly object _gate = new();
     readonly Thread _thread;
     AgentTarget? _target;
+    RECT? _anchor;
     IntPtr _layer, _cover;
     bool _clipped;
     volatile uint _threadId;
@@ -26,11 +27,14 @@ sealed class CuaCursor : IDisposable
         _thread.Start();
     }
 
-    public void Follow(AgentTarget? target)
+    public void Follow(AgentTarget? target, bool moving = false)
     {
         lock (_gate)
         {
+            if (moving) return; // A frame change doesn't paint a new pointer.
             _target = target;
+            _anchor = target is { } t && GetWindowRect((IntPtr)t.Window, out var r) && !IsIconic((IntPtr)t.Window)
+                ? r : null;
             Refresh();
         }
     }
@@ -40,13 +44,7 @@ sealed class CuaCursor : IDisposable
     // also obeys a window region. Let it see the uncut picture while covered.
     bool BehindLanes()
     {
-        const uint style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-        if (_cover == IntPtr.Zero || !IsWindow(_cover))
-        {
-            _cover = IntPtr.Zero;
-            while ((_cover = FindWindowEx(IntPtr.Zero, _cover, null, "Lanes")) != IntPtr.Zero)
-                if ((GetWindowLongPtr(_cover, GWL_EXSTYLE).ToInt64() & style) == style) break;
-        }
+        if (_cover == IntPtr.Zero || !IsWindow(_cover)) _cover = Overlay.Find();
         return _cover != IntPtr.Zero && IsWindowVisible(_cover) &&
             DwmGetWindowAttribute(_cover, DWMWA_CLOAKED, out int cloak, 4) == 0 && cloak == 0;
     }
@@ -56,7 +54,7 @@ sealed class CuaCursor : IDisposable
 
     void Refresh()
     {
-        if (_target == null && !_clipped) return;
+        if (_target == null && _layer == IntPtr.Zero) return;
         if (!Ours(_layer))
         {
             _layer = IntPtr.Zero;
@@ -66,13 +64,25 @@ sealed class CuaCursor : IDisposable
             if (_layer == IntPtr.Zero) return;
         }
         bool clip = false;
+        int left = GetSystemMetrics(76), top = GetSystemMetrics(77); // virtual screen
         if (_target is { } target)
         {
             var h = (IntPtr)target.Window;
             bool valid = GetWindowThreadProcessId(h, out uint pid) != 0 && pid == target.Pid && IsWindowVisible(h);
             bool away = valid && Cloaked(h);
-            clip = !AgentCursors.ShowLayer(valid, IsIconic(h), away, away && BehindLanes());
+            bool minimized = IsIconic(h);
+            clip = !AgentCursors.ShowLayer(valid, minimized, away, away && BehindLanes());
+            AgentWindows.Bind(_layer, h, target.Pid);
+            if (valid && !minimized && GetWindowRect(h, out var now))
+            {
+                var start = _anchor ??= now;
+                (left, top) = AgentCursors.LayerOrigin(left, top, start.Left, start.Top, now.Left, now.Top);
+            }
         }
+        else AgentWindows.Bind(_layer, IntPtr.Zero, 0);
+        if (GetWindowRect(_layer, out var layer) && (layer.Left != left || layer.Top != top))
+            SetWindowPos(_layer, IntPtr.Zero, left, top, 0, 0,
+                SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE | 0x4000 /* SWP_ASYNCWINDOWPOS */);
         if (clip == _clipped || !Ours(_layer)) return;
         var region = clip ? CreateRectRgn(0, 0, 0, 0) : IntPtr.Zero;
         if (clip && region == IntPtr.Zero) return;
@@ -97,8 +107,8 @@ sealed class CuaCursor : IDisposable
         MessageLoop.PeekMessage(out _, IntPtr.Zero, 0, 0, 0);
         _threadId = GetCurrentThreadId();
         WinEvent changed = Changed;
-        // Shell cloak/uncloak, minimize/restore, destroy/show/hide.
-        var hooks = new[] { Hook(0x8017, 0x8018), Hook(0x16, 0x17), Hook(0x8001, 0x8003) };
+        // Shell cloak/uncloak, minimize/restore, destroy/show/hide, location.
+        var hooks = new[] { Hook(0x8017, 0x8018), Hook(0x16, 0x17), Hook(0x8001, 0x8003), Hook(0x800B, 0x800B) };
         IntPtr Hook(uint first, uint last) => SetWinEventHook(first, last, IntPtr.Zero, changed, 0, 0, 0);
         try
         {
@@ -125,6 +135,7 @@ sealed class CuaCursor : IDisposable
     [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
     [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, int msg, IntPtr wp, IntPtr lp);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
     [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
     [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr window, IntPtr region, bool redraw);
 }

@@ -11,12 +11,13 @@ namespace Lanes;
 sealed class CuaServer : IDisposable
 {
     const string Guidance = "Start with lanes_layout for work across Windows desktops. Rows match Lanes. " +
-        "Use one exact pid and window_id per call or run_steps batch. " +
+        "Use one exact pid and window_id. Follow moved windows with a fresh read. Check front_on_desktop after launch. " +
+        "For a human step pin this T3 thread first and use lanes_request_attention. " +
         "For Chromium on another desktop, use lanes_invoke or a complete unfiltered get_window_state " +
         "with tree_format=elements, full_output=true and one page token per action. " +
         "If refused, inspect the window and find a background alternative. Never retry in the foreground automatically. ";
     const string Permission = "Only when the user explicitly requests visible control for this action. " +
-        "May change focus or desktop. Defaults to false. Never use as a fallback.";
+        "Pin the calling T3 thread before taking focus. For human steps use lanes_request_attention instead. Never use as a fallback.";
     readonly Process _driver;
     readonly CuaCursor _cursor;
     readonly StreamWriter _output;
@@ -85,7 +86,7 @@ sealed class CuaServer : IDisposable
         var args = parameters?["arguments"] as JsonObject ?? new();
         if (name.StartsWith("lanes_", StringComparison.Ordinal))
         {
-            if (name is "lanes_invoke" or "lanes_move_window" or "lanes_control")
+            if (name is "lanes_invoke" or "lanes_move_window" or "lanes_control" or "lanes_request_attention")
                 _pages.Remove(new AgentTarget((uint)args["pid"]!, (long)args["window_id"]!));
             return AgentServer.Reply(request);
         }
@@ -162,7 +163,7 @@ sealed class CuaServer : IDisposable
         {
             // Reads never move the cursor. An explicitly visible action has no
             // background target and releases any previous desktop constraint.
-            if (input is { HasWrites: true }) _cursor.Follow(input.Target);
+            if (input is { HasWrites: true }) _cursor.Follow(input.Target, name == "set_window_frame");
             // A batch can observe windows other than its action target. An
             // indirect observation can revise the driver's tree without giving
             // us a replacement token set. Require another direct read.

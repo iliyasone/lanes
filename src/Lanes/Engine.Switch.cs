@@ -12,6 +12,7 @@ sealed partial class Engine
         public Axis Axis;
         public SwipeTrack Track = null!;
         public Guid From;
+        public AttentionTarget? Attention;
         public Guid? Previous, Next;
         public ID2D1Bitmap1 FromPicture = null!;
         public ID2D1Bitmap1? PreviousPicture, NextPicture;
@@ -71,7 +72,46 @@ sealed partial class Engine
         t.Start();
     }
 
-    void BeginSwitch(Axis axis)
+    bool _preparingAttention;
+    bool RequestAttention(IntPtr window, uint pid)
+    {
+        bool Idle() => Ready && !Busy && !Touching && !_overlay.Shown && _flights.Count == 0 && _switching.IsCompleted;
+        if (_preparingAttention || !Idle() || pid == 0 || window == IntPtr.Zero) return false;
+        var target = new AttentionTarget(window, pid, Desktops.WindowDesktop(window));
+        if (!target.Present) return false;
+        var from = Desktops.Current;
+        if (target.Desktop == from) return true;
+        if (_lanes.DirectionTo(from, target.Desktop) is not { } direction || !EnsureGfx()) return false;
+        _preparingAttention = true;
+        _current = from;
+        StartTouchCapture();
+        _touchCapture!.ContinueWith(capture => Post(() =>
+        {
+            _preparingAttention = false;
+            if (_touchCapture != capture) return;
+            if (!capture.IsCompletedSuccessfully || !Idle() || Desktops.Current != from || !target.Present)
+            {
+                DiscardTouchCapture();
+                return;
+            }
+            AnimateSwitch(direction is Direction.Left or Direction.Right ? Axis.Horizontal : Axis.Vertical,
+                direction is Direction.Right or Direction.Down, target);
+        }));
+        return true;
+    }
+
+    Outcome AnimateSwitch(Axis axis, bool next, AttentionTarget? attention = null)
+    {
+        BeginSwitch(axis, attention, next);
+        var s = _switch!;
+        var (outcome, target, speed) = s.Track.Key(next);
+        s.Outcome = outcome;
+        s.Spring = new Spring(0, speed, target, _tuning.SwitchResponse);
+        s.SpringStart = Now;
+        return outcome;
+    }
+
+    void BeginSwitch(Axis axis, AttentionTarget? attention = null, bool next = false)
     {
         LookAtTheme();
         ID2D1Bitmap1? from = null;
@@ -104,6 +144,12 @@ sealed partial class Engine
             Previous = _lanes.Neighbor(_current, axis == Axis.Horizontal ? Direction.Left : Direction.Up),
             Next = _lanes.Neighbor(_current, axis == Axis.Horizontal ? Direction.Right : Direction.Down),
         };
+        if (attention is { } target)
+        {
+            s.Attention = target;
+            s.Previous = next ? null : target.Desktop;
+            s.Next = next ? target.Desktop : null;
+        }
         if (!_overlay.Shown) UseArea();
         // A whole step is a screen: desktops lie edge to edge, as if one long screen.
         double page = axis == Axis.Horizontal ? _gfx.Width : _gfx.Height;
@@ -111,8 +157,8 @@ sealed partial class Engine
         s.FromPicture = from ?? Picture(_current)!;
         // The desktop you set out from stays live too (a video goes on playing as it moves off).
         s.FromWindows = fromWindows ?? AppWindows.OnScreen(_overlay.Area, _overlay.Handle).Select(w => (w, new Thumbnail(_overlay.Handle, w.Handle))).ToList();
-        s.PreviousPicture = s.Previous is Guid p ? Beside(p, s.PreviousWindows) : null;
-        s.NextPicture = s.Next is Guid n ? Beside(n, s.NextWindows) : null;
+        s.PreviousPicture = s.Previous is Guid p ? Beside(p, s.PreviousWindows, attention != null) : null;
+        s.NextPicture = s.Next is Guid n ? Beside(n, s.NextWindows, attention != null) : null;
         _switch = s;
         if (!pillUp) _pillX = _pillAside = null;
         _gfx.Frames.Clear();
@@ -132,9 +178,10 @@ sealed partial class Engine
     // over the picture Lanes has of that desktop, with the same windows in the same places, its
     // icons and the windows' shadows (should a live picture miss a frame, the window is still
     // there). Lanes knows the windows from its look at the other desktops each second.
-    ID2D1Bitmap1? Beside(Guid desktop, List<(AppWindow, Thumbnail)> live)
+    ID2D1Bitmap1? Beside(Guid desktop, List<(AppWindow, Thumbnail)> live, bool fresh)
     {
-        if (_windowsSeen.TryGetValue(desktop, out var seen))
+        var seen = fresh ? AppWindows.OnScreen(_overlay.Area, _overlay.Handle, desktop) : _windowsSeen.GetValueOrDefault(desktop);
+        if (seen != null)
             foreach (var w in seen) live.Add((w, new Thumbnail(_overlay.Handle, w.Handle)));
         return Picture(desktop);
     }
@@ -186,6 +233,7 @@ sealed partial class Engine
     void SwitchNow(SwitchState s)
     {
         if (s.Switched || (s.Outcome == Outcome.Next ? s.Next : s.Outcome == Outcome.Previous ? s.Previous : null) is not Guid to) return;
+        if (s.Attention is { } target && (Desktops.Current != s.From || !target.Present)) return;
         SwitchTo(to);
         _overlay.Place();
         s.Switched = true;

@@ -18,6 +18,19 @@ sealed class Overlay : NativeWindow
     // it posts the registered message "Lanes.Overview" to this window, titled "Lanes".
     public event Action? OverviewAsked;
     static readonly int OverviewMessage = RegisterWindowMessage("Lanes.Overview");
+    // Only the window handle and its process ID cross the integrity boundary.
+    // The adapter keeps the thread title, message and activation on its side.
+    public event Func<IntPtr, uint, bool>? AttentionAsked;
+    internal static readonly int AttentionMessage = RegisterWindowMessage("Lanes.AgentAttention.v1");
+
+    internal static IntPtr Find()
+    {
+        const uint style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        var h = IntPtr.Zero;
+        while ((h = FindWindowEx(IntPtr.Zero, h, null, "Lanes")) != IntPtr.Zero)
+            if ((GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64() & style) == style) break;
+        return h;
+    }
 
     // The monitor the overlay is on, its work area (without the taskbar), and the part the
     // overlay covers: the whole monitor (Lanes shows the taskbar in it, see Engine.RaiseTaskbar).
@@ -40,6 +53,7 @@ sealed class Overlay : NativeWindow
         });
         // Lanes runs as administrator; programs that are not may still ask.
         ChangeWindowMessageFilterEx(Handle, OverviewMessage, 1 /* MSGFLT_ALLOW */, IntPtr.Zero);
+        if (AttentionMessage != 0) ChangeWindowMessageFilterEx(Handle, AttentionMessage, 1, IntPtr.Zero);
         int round = 1; // DWMWCP_DONOTROUND: square corners on a full-screen window
         DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, 4);
         // The window stays shown and is cloaked when not in use: a cloaked window takes no
@@ -129,6 +143,11 @@ sealed class Overlay : NativeWindow
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == AttentionMessage && AttentionMessage != 0)
+        {
+            m.Result = AttentionAsked?.Invoke(m.WParam, unchecked((uint)m.LParam.ToInt64())) == true ? 1 : 0;
+            return;
+        }
         if (m.Msg == OverviewMessage)
         {
             OverviewAsked?.Invoke();

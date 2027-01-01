@@ -128,8 +128,8 @@ are on, in the middle: what is above and below you reads at a glance.
 the picture of the desktop the agent works on, moving as the agent moves it, and on the window
 itself when that desktop's windows are the ones spread out. It goes about 15 seconds after the
 agent's last move, when the driver hides it. With the Lanes adapter, switching
-away hides the cursor along with its window. Switch back while the cursor is
-still active and it is in the same place.
+away hides the cursor along with its window. Drag the window across the screen
+or move it to another desktop and the cursor goes with it.
 
 ![An agent's orange cursor on the desktop it works on](docs/screenshots/4e-agent-cursor.png)
 
@@ -251,8 +251,11 @@ removes Lanes and its Start entry. The log and settings stay in `%LOCALAPPDATA%\
 
 ## Computer Use across desktops
 
+The [Computer Use skill](skills/lanes-computer-use/SKILL.md) covers working on a
+separate desktop and asking the user to take over.
+
 Run `Lanes.exe --mcp` as a standard user in your interactive Windows session for
-the six Lanes tools over stdio. This mode has no network listener and does not
+the seven Lanes tools over stdio. This mode has no network listener and does not
 start or install the tray app. It needs the layout the tray app saves. For a
 long-running server use a separate copy named `Lanes.Agent.exe` so updating or
 uninstalling the tray app doesn't stop the server.
@@ -267,15 +270,31 @@ actions below need no browser extension, debugging port or extra browser.
 1. Start with `lanes_layout`. Rows run top to bottom and windows have the same
    `pid` and `window_id` as Cua. Each row's remembered desktop has offset zero.
    Use the four neighbors for swipe destinations and the GUID for a move.
-   Desktop numbers can change. Titles are opt-in with `include_titles`.
+   Desktop numbers can change. Titles are opt-in with `include_titles`. For a new
+   window, prefer `empty_desktop_id` when available. It counts windows of every
+   app even if you filter by process name.
 2. Use `lanes_move_window` to move a background window by source and destination
-   GUID. The foreground window and pinned windows are excluded. This does not
-   switch desktops.
+   GUID. The foreground window and pinned windows are excluded. On another
+   desktop, a move or a launch raises the window without activating it. Use
+   the same GUID twice if a new window opened behind another one there.
+   Check `front_on_desktop` afterwards. An always-on-top window can still
+   cover it. Lanes leaves the current desktop's window order alone.
 3. On another desktop, `lanes_controls` lists ordinary Win32 push buttons and
    writable text fields. Use `lanes_control` to click or replace text. For a
    Chromium page, use `lanes_invoke` with the exact document URL, label and,
    for a link, destination. It calls buttons, switches and links through
    Microsoft Active Accessibility. Verify the result before repeating an action.
+4. If the user moves your window, find the same ID and PID and refresh its
+   state. Discard old coordinates and tokens. Pause if the user takes over.
+
+When only the user can continue, stop input. In T3 Code, pin the calling
+thread with `t3_thread_organize` and check its pin with `t3_thread_list`.
+Call `lanes_request_attention` with `pid`, `window_id`, `desktop_id`,
+`thread_title` and a short `reason` in the user's language. Lanes slides
+directly to that desktop, brings the requested window forward and briefly
+shows the thread and the human step. It needs the running tray app. If the
+window moved or a gesture is in progress, refresh the map and leave focus
+alone. Remove only a pin you added, when the request ends.
 
 With Cua, supply both window identifiers for input. Send one immediate
 background action per call. Only read-only checks can share a `run_steps`
@@ -391,8 +410,9 @@ click it.
   `AgentWindows.cs` finds the agents' cursors in the driver's own see-through window, which it
   keeps right over the window its agent works in, and `Engine.Agents.cs` shows them in the
   overview. `AgentCursors.cs` in `Lanes.Core` picks them out of its picture.
-  In the MCP adapter `CuaCursor.cs` listens for Windows visibility changes and
-  clips only its own driver's cursor layer when the target disappears.
+  In the MCP adapter `CuaCursor.cs` tracks its own driver's layer by window ID
+  and process, moves it by the same distance as its target and clips it when
+  the target disappears.
   `AltTab.cs` is Alt+Tab, on a thread of its own: it takes its keys from the Win+Tab
   keyboard hook (`WinTab.cs`, which also takes Win+Ctrl+arrows), keeps the order apps were used in from a WinEvent hook, and
   draws its row of icons; `AppSwitch.cs` in `Lanes.Core` orders and groups the apps.

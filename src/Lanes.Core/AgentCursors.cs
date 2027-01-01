@@ -4,6 +4,12 @@ namespace Lanes.Core;
 // Windows hands that picture over on black, without how see-through each pixel is.
 public static class AgentCursors
 {
+    // Cua paints in screen coordinates. Offset the layer by the displacement
+    // since the last input, never by successive (possibly coalesced) moves.
+    public static (int Left, int Top) LayerOrigin(int screenLeft, int screenTop,
+        int atInputX, int atInputY, int nowX, int nowY) =>
+        (screenLeft + nowX - atInputX, screenTop + nowY - atInputY);
+
     // A cloaked window can still supply its picture to the overview.
     public static bool ShowLayer(bool visible, bool minimized, bool cloaked, bool behindLanes) =>
         visible && !minimized && (!cloaked || behindLanes);

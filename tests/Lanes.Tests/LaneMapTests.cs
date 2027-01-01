@@ -18,6 +18,20 @@ public class LaneMapTests
     }
 
     [Fact]
+    public void A_handoff_goes_straight_to_the_target_without_visiting_the_spaces_in_between()
+    {
+        var m = Sample();
+        Assert.Equal(Direction.Down, m.DirectionTo(Msg, Video));
+        Assert.Equal(Direction.Up, m.DirectionTo(Agent, Msg));
+        Assert.Equal(Direction.Right, m.DirectionTo(A, C));
+        Assert.Equal(Direction.Left, m.DirectionTo(C, A));
+        Assert.Null(m.DirectionTo(A, A));
+        Assert.Null(m.DirectionTo(A, Guid.Empty));
+        Assert.Null(m.DirectionTo(Guid.Empty, C));
+        Assert.Equal(B, m.CurrentOf(Main));
+    }
+
+    [Fact]
     public void UpAlwaysLandsOnTheTopLanesDesktopWhereverYouAre()
     {
         var m = Sample();

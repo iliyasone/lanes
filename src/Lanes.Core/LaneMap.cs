@@ -43,6 +43,14 @@ public sealed class LaneMap
         return null;
     }
 
+    // A direct jump to a known desktop has one animation, even across several lanes.
+    public Direction? DirectionTo(Guid from, Guid to)
+    {
+        if (from == to || Locate(from) is not { } a || Locate(to) is not { } b) return null;
+        if (a.Lane != b.Lane) return a.Lane < b.Lane ? Direction.Down : Direction.Up;
+        return a.Index < b.Index ? Direction.Right : Direction.Left;
+    }
+
     public Guid? Neighbor(Guid from, Direction direction)
     {
         if (Locate(from) is not var (l, i)) return null;
