@@ -21,15 +21,18 @@ static class ThreadPin
     {
         if (!Required) return (string?)args["thread_title"] ?? "";
         var (environment, thread) = AgentAttention.ThreadIds((string?)args[Link]);
+        if (string.IsNullOrWhiteSpace(Check) || !Path.IsPathFullyQualified(Check))
+            throw new InvalidOperationException("T3 pin verifier unavailable. Leave focus alone and ask in the pinned chat.");
         var start = new ProcessStartInfo("python.exe")
         {
-            ArgumentList = { "-I", "-X", "utf8", Path.GetFullPath(Check!), environment.ToString(), thread.ToString() },
+            ArgumentList = { "-I", "-X", "utf8", Check, environment.ToString(), thread },
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8
         };
         try
         {
             using var p = Process.Start(start)!;
+            _ = p.StandardError.BaseStream.CopyToAsync(Stream.Null);
             var title = p.StandardOutput.ReadToEndAsync();
             if (!p.WaitForExit(9000)) p.Kill(entireProcessTree: true);
             else if (p.ExitCode == 0 && title.Wait(500) && !string.IsNullOrWhiteSpace(title.Result))

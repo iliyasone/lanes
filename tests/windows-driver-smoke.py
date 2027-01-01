@@ -200,6 +200,10 @@ def run(exe):
             assert "Pin this thread" in refusal("lanes_request_attention", **args, thread_title="Unverified")
             assert "not verified" in refusal("lanes_request_attention", **args, lanes_thread=prefix+"2")
             assert "Target changed" in refusal("lanes_request_attention", **args, lanes_thread=prefix+"1")
+            opaque = prefix.rsplit("/", 1)[0] + "/thread:delegated-task:command%3Amcp%3A1"
+            assert "Target changed" in refusal("lanes_request_attention", **args, lanes_thread=opaque)
+            assert "Pin this thread" in refusal("lanes_request_attention", **args, lanes_thread=opaque + ";x")
+            assert refusal("lanes_invoke", document="https://example.org/", label="Missing window")
             assert "lanes_request_attention" in refusal("bring_to_front", pid=0, lanes_allow_focus=True)
             assert "not verified" in refusal("launch_app", lanes_allow_focus=True, lanes_thread=prefix+"2")
             print("Required a verified T3 pin before a handoff or visible control", flush=True)

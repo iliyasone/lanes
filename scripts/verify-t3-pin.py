@@ -26,10 +26,17 @@ def title(thread):
 
 
 def main(args):
+    # SSH passes its command through a remote shell. Keep the opaque T3
+    # identifier to one inert argument, including any literal percent escapes.
+    if len(args) not in (1, 2) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9:._%-]{0,511}", args[-1]):
+        return 1
+    thread = args[-1]
+    if thread == str(UUID(int=0)):
+        return 1
     if len(args) == 1:  # Running the read-only check on a configured SSH host.
-        value = title(str(UUID(args[0])))
+        value = title(thread)
     else:
-        environment, thread = (str(UUID(arg)) for arg in args)
+        environment = str(UUID(args[0]))
         hosts = json.loads(Path(__file__).with_name("t3-hosts.json").read_text(encoding="utf-8-sig"))
         route = hosts[environment]
         if not isinstance(route, list) or not all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", h) for h in route):

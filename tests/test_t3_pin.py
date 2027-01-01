@@ -33,6 +33,18 @@ class PinVerifier(unittest.TestCase):
                                 capture_output=True, timeout=4)
         return result.returncode, result.stdout.decode("utf-8").strip()
 
+    def test_literal_thread_keys_and_unsafe_ssh_arguments(self):
+        for key, allowed in [("thread:project:launch_1", True), ("mcp:launch:0123456789", True),
+                             ("thread:delegated-task:command%3Amcp%253Aabc", True),
+                             ("-bad", False), ("a;b", False), ("two arguments", False),
+                             ("x\n", False), ("a" * 513, False)]:
+            with self.subTest(key=key):
+                self.thread = key
+                with self.conn:
+                    self.conn.execute("insert into orchestration_v2_projection_threads values(?,?,?,?,?)",
+                                      (key, "Review", '{"pinnedAt":"now"}', None, None))
+                self.assertEqual(self.query(), (0, "Review") if allowed else (1, ""))
+
     def test_only_the_requested_active_pin_returns_a_title(self):
         def insert(key, title, pin=None, archived=None, deleted=None):
             with self.conn:

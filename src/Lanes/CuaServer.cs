@@ -61,8 +61,10 @@ sealed class CuaServer : IDisposable
     JsonObject Invoke(JsonObject request, JsonObject args, AgentTarget target, Guid desktop, AgentElement element, IntPtr renderer)
     {
         var read = AgentInput.Observation(args, target);
-        var result = AgentServer.Result(AgentPage.Invoke(target, desktop, element, renderer));
-        result["structuredContent"] = new JsonObject { ["effect"] = "unverifiable", ["route"] = "accessibility" };
+        AgentPage.Invoke(target, desktop, element, renderer);
+        // Keep both forms of the reply consistent with Cua's click schema.
+        var result = AgentServer.Result(new { effect = "unverifiable", route = "accessibility",
+            delivery = new { mode = "background", delivered_count = 1 } });
         var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = request["id"]!.DeepClone(), ["result"] = result };
         if (read == null) return reply;
         var after = Route(new JsonObject
@@ -87,8 +89,10 @@ sealed class CuaServer : IDisposable
         var args = parameters?["arguments"] as JsonObject ?? new();
         if (name.StartsWith("lanes_", StringComparison.Ordinal))
         {
-            if (name is "lanes_invoke" or "lanes_move_window" or "lanes_control" or "lanes_request_attention")
-                _pages.Remove(new AgentTarget((uint)args["pid"]!, (long)args["window_id"]!));
+            if (name is "lanes_invoke" or "lanes_move_window" or "lanes_control" or "lanes_request_attention" &&
+                args["pid"] is JsonValue proc && proc.TryGetValue<uint>(out uint owner) &&
+                args["window_id"] is JsonValue handle && handle.TryGetValue<long>(out long id))
+                _pages.Remove(new AgentTarget(owner, id));
             return AgentServer.Reply(request);
         }
         string session = (string?)args["session"] ?? "";
@@ -135,7 +139,7 @@ sealed class CuaServer : IDisposable
                     _pages.Remove(window, out var previous);
                     AgentDesktops.Read();
                     var h = (IntPtr)window.Window;
-                    if (!Desktops.OnCurrent(h))
+                    if (!BackgroundWindow.Local(h))
                     {
                         desktop = Desktops.WindowDesktop(h);
                         renderer = AgentPage.ObservedRenderer(window);

@@ -318,7 +318,8 @@ environment ID to its SSH route. An empty array selects the local PC.
 ```
 
 In this mode pass the current thread's `t3-thread://v2/…/…` URL from
-`t3_thread_list` as `lanes_thread` in place of `thread_title`. The verifier
+`t3_thread_list` as `lanes_thread` in place of `thread_title`. Copy the link
+literally, including any percent escapes in a delegated thread ID. The verifier
 reads the title and pin of that thread from T3's local SQLite projection in
 read-only mode. Remote checks use Python 3 over existing noninteractive SSH
 connections with known host keys. Set `LANES_T3_SSH` to an SSH executable
