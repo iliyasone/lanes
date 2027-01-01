@@ -13,7 +13,7 @@ sealed class CuaServer : IDisposable
     const string Guidance = "Start with lanes_layout for work across Windows desktops. Rows match Lanes. " +
         "Use one exact pid and window_id. Follow moved windows with a fresh read. Check front_on_desktop after launch. " +
         "For a human step pin this T3 thread first and use lanes_request_attention. " +
-        "For Chromium on another desktop, use lanes_invoke or a complete unfiltered get_window_state " +
+        "For HTTP(S) on another desktop, use lanes_invoke or a complete unfiltered get_window_state " +
         "with tree_format=elements, full_output=true and one page token per action. " +
         "If refused, inspect the window and find a background alternative. Never retry in the foreground automatically. ";
     const string Permission = "Only when the user explicitly requests visible control for this action. " +
@@ -122,6 +122,13 @@ sealed class CuaServer : IDisposable
                 if (name == "get_window_state" && args["pid"] != null && args["window_id"] != null &&
                     (bool?)args["include_accessibility_tree"] != false)
                     reading = new AgentTarget((uint)args["pid"]!, (long)args["window_id"]!);
+                if (plan.Target is { } checkedTarget && _positions.TryGetValue((session, checkedTarget), out var seen))
+                {
+                    var h = (IntPtr)checkedTarget.Window;
+                    if (!Native.GetWindowRect(h, out var frame) || !frame.Equals(seen.Rect) ||
+                        Desktops.WindowDesktop(h) != seen.Desktop)
+                        return Error(request, "Window moved. Refresh lanes_layout and get_window_state for the same pid and window_id. Leave it where the user put it.");
+                }
                 if ((plan.Target ?? reading) is { } window &&
                     Native.ClassName((IntPtr)window.Window).StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal))
                 {
@@ -163,18 +170,15 @@ sealed class CuaServer : IDisposable
                 }
                 if (plan.Target is { } target)
                 {
-                    if (_positions.TryGetValue((session, target), out var seen))
-                    {
-                        var h = (IntPtr)target.Window;
-                        if (!Native.GetWindowRect(h, out var frame) || !frame.Equals(seen.Rect) ||
-                            Desktops.WindowDesktop(h) != seen.Desktop)
-                            return Error(request, "Window moved. Refresh lanes_layout and get_window_state for the same pid and window_id. Leave it where the user put it.");
-                    }
                     guard = BackgroundWindow.Acquire(target, expected: desktop, currentOnly: currentOnly);
                     if (guard == null) local = target;
                 }
             }
-            catch (Exception ex) { return Error(request, ex.Message); }
+            catch (Exception ex)
+            {
+                return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = request["id"]?.DeepClone(),
+                    ["result"] = AgentServer.Failure(ex) };
+            }
         }
 
         JsonObject? Exchange()
@@ -322,7 +326,7 @@ sealed class CuaServer : IDisposable
                 if (guard.Status != "guarded")
                 {
                     result["isError"] = true;
-                    Note("Delivery may already have happened. Check state before any retry.");
+                    Note("Input may already have reached the app. Do not repeat it. Read the window again.");
                 }
             }
         }

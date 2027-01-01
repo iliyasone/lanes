@@ -288,7 +288,7 @@ actions below need no browser extension, debugging port or extra browser.
    cover it. Lanes leaves the current desktop's window order alone.
 3. On another desktop, `lanes_controls` lists ordinary Win32 push buttons and
    writable text fields. Use `lanes_control` to click or replace text. For a
-   Chromium page, use `lanes_invoke` with the exact document URL, label and,
+   Chromium HTTP(S) page, use `lanes_invoke` with the exact document URL, label and,
    for a link, destination. It calls buttons, switches and links through
    Microsoft Active Accessibility. Verify the result before repeating an action.
 4. If the user moves your window, find the same ID and PID and refresh its
@@ -340,6 +340,9 @@ uses the same accessibility path as `lanes_invoke`. Chromium tokens also need
 a fresh `get_window_state` on the current desktop after a move, an action
 or a batch observation. A coordinate click, address bar edit or keyboard
 shortcut can activate the browser, so the adapter refuses these on another desktop.
+Page actions require an HTTP(S) document and HTTP(S) link destination. Internal
+pages such as Chrome's New Tab can focus browser panels even through accessibility.
+Those calls fail before dispatch with `sent: false`. Never bypass a refusal.
 
 The adapter requests background delivery and rejects automatic foreground
 fallback. Only for an explicitly requested visible action, set
@@ -366,7 +369,8 @@ without activation on the verified desktop. It refuses a second instance of
 a running program. Windows has one foreground window for the interactive
 desktop. Drawing other desktops does not give each a separate keyboard.
 An application can still raise a dialog, ignore startup hints or activate
-itself. On an uncertain result inspect the map and app before retrying.
+itself. A timeout or `foreground_changed` can occur **after** delivery.
+Stop and read the window again. Never repeat an uncertain action automatically.
 
 ## Updates
 

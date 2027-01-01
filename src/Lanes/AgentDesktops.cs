@@ -117,13 +117,13 @@ static class AgentDesktops
                 var first = First();
                 if (first == h && attempt > 0) break;
                 if (first == h || first == IntPtr.Zero) continue;
-                // HWND_TOP can leave the window below a cloaked neighbor.
-                // Insert immediately above it, without entering the topmost band.
+                // HWND_TOP can leave a cloaked window below its neighbor.
+                // Insert at that exact boundary, even when the previous
+                // window is the last topmost window. Never request TOPMOST.
                 Verify(h, pid, to.Id);
                 if (!Hidden() || (GetWindowLongPtr(first, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0) break;
                 var after = GetWindow(first, 3 /* GW_HWNDPREV */);
-                if (after != IntPtr.Zero && (GetWindowLongPtr(after, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0)
-                    after = IntPtr.Zero;
+                if (after == h || after != IntPtr.Zero && GetWindow(after, 2 /* GW_HWNDNEXT */) != first) continue;
                 const uint noOwnerZOrder = 0x0200, async = 0x4000;
                 if (!SetWindowPos(h, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | noOwnerZOrder | async)) break;
                 if (attempt == 2) Thread.Sleep(50);

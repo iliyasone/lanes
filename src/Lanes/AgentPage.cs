@@ -90,6 +90,7 @@ static class AgentPage
 
     public static object Invoke(AgentTarget target, Guid desktop, AgentElement element, IntPtr? observed = null)
     {
+        element.CheckBackground();
         var h = (IntPtr)target.Window;
         if (string.IsNullOrWhiteSpace(element.Label) || string.IsNullOrWhiteSpace(element.Document))
             throw new ArgumentException("A document and an exact label are required.");
@@ -114,11 +115,11 @@ static class AgentPage
             try { match.accDoDefaultAction(0); }
             catch (Exception e)
             {
-                throw new InvalidOperationException("Delivery uncertain. Check state before retrying.", e);
+                throw new DeliveryUncertain("accessibility_error", e);
             }
         }
         if (guard.Status != "guarded")
-            throw new InvalidOperationException($"Window status {guard.Status}. Check state before retrying.");
+            throw new DeliveryUncertain(guard.Status);
         return new { sent = true, status = guard.Status, effect = "unverified", delivery = "msaa" };
     }
 }

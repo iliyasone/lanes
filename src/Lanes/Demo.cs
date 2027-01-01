@@ -696,10 +696,54 @@ static class Demo
             engine.Screenshot(Path.Combine(dir, "20-win-tab.png"));
             await WinTab();
             Log.Write($"win+tab: the overview {(open > 0 ? "opened" : "DID NOT OPEN")}, then {((await engine.OverviewLayout()).Windows.Count == 0 ? "closed" : "STAYED OPEN")}; in front {Describe(GetForegroundWindow())}");
+            await CheckNewTab(full);
         }
         form?.Close();
         try { browser?.Kill(entireProcessTree: true); } catch { }
         await Task.Delay(800);
+    }
+
+    // On the isolated demo machine only. Opening the New Tab side panel can
+    // activate the whole browser even through MSAA. Observe the whole interval,
+    // including any brief activation that ends before the call returns.
+    delegate void ForegroundEvent(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, ForegroundEvent handler,
+        uint process, uint thread, uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
+
+    static async Task CheckNewTab(IntPtr browser)
+    {
+        AppWindows.Activate(browser);
+        await Task.Delay(300);
+        if (GetForegroundWindow() != browser) throw new Exception("demo Chrome is not ready");
+        SendKeys.SendWait("^t");
+        await Task.Delay(1100);
+        var here = Desktops.Current;
+        var there = Desktops.All().First(d => d != here);
+        Desktops.MoveWindow(browser, there);
+        await Task.Delay(1000);
+        Native.GetWindowThreadProcessId(browser, out uint pid);
+        var previous = GetForegroundWindow();
+        if (pid == 0 || Desktops.WindowDesktop(browser) != there || Desktops.OnCurrent(browser) || previous == browser)
+            throw new Exception("demo Chrome not on hidden desktop");
+        bool activated = false;
+        ForegroundEvent record = (_, _, _, _, _, _, _) => activated = true;
+        var hook = SetWinEventHook(3, 3, IntPtr.Zero, record, pid, 0, 0);
+        if (hook == IntPtr.Zero) throw new Exception("foreground event hook unavailable");
+        try
+        {
+            var result = AgentServer.Call("lanes_invoke", new System.Text.Json.Nodes.JsonObject
+            {
+                ["desktop_id"] = there.ToString(), ["pid"] = pid, ["window_id"] = browser.ToInt64(),
+                ["document"] = "chrome://new-tab-page/", ["label"] = "Customize this page"
+            });
+            await Task.Delay(600);
+            if ((bool?)result["isError"] != true || (bool?)result["structuredContent"]?["sent"] != false ||
+                activated || GetForegroundWindow() != previous || Desktops.Current != here)
+                throw new Exception("internal Chrome action was not safely refused");
+            Log.Write("Chrome New Tab refused before dispatch, no foreground event");
+        }
+        finally { UnhookWinEvent(hook); GC.KeepAlive(record); }
     }
 
     // Alt+Tab with Alt held through two Tabs: the switcher's panel, then the app picked in front.

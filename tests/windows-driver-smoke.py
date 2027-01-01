@@ -312,7 +312,7 @@ def exercise(exe, config):
         gui.SendMessage(h, wc.WM_APP + 5, 0, 0)
         dialog = dict(args, control_id=button, action="click")
         result = call(driver, "tools/call", {"name":"lanes_control","arguments":dialog}, check=False)
-        assert result["isError"] and "uncertain" in str(result["content"])
+        assert result["isError"] and result["structuredContent"]["delivery"] == "unknown"
         popup = gui.GetWindow(h, 6)  # GW_ENABLEDPOPUP
         assert popup and popup != h and gui.GetWindow(popup, wc.GW_OWNER) == h
         try:
@@ -353,7 +353,9 @@ def exercise(exe, config):
         assert in_front(root) and not in_front(h)
         assert lanes("move_window", pid=child.pid, window_id=h, from_id=dest, to_id=dest)["front_on_desktop"]
         assert in_front(h) and not in_front(root)
+        assert not gui.GetWindowLong(h, wc.GWL_EXSTYLE) & wc.WS_EX_TOPMOST
         assert lanes("move_window", **target, from_id=dest, to_id=dest)["front_on_desktop"]
+        assert not gui.GetWindowLong(root, wc.GWL_EXSTYLE) & wc.WS_EX_TOPMOST
         assert gui.GetWindowText(h) == "Lanes input test" and gui.GetWindowText(root) == "Lanes input test"
         print("Restacked two windows on one hidden desktop without activation", flush=True)
         style = gui.GetWindowLong(root, wc.GWL_EXSTYLE)
@@ -449,7 +451,7 @@ def exercise(exe, config):
             call(driver, "tools/call", {"name":"run_steps","arguments":read})
             # Bring only the disposable frame back. The user stays put.
             lanes("move_window", **browser, from_id=dest, to_id=desktops[current])
-            assert "on the current desktop" in click_error(stale)
+            assert "Window moved" in click_error(stale)
             local = observe_page()
             assert "on the current desktop" in click_error(dict(local, session=other_session))
             assert "on the current desktop" not in click_error(observe_page())
@@ -477,6 +479,11 @@ def exercise(exe, config):
                 assert call(driver, "tools/call", {"name":"lanes_launch","arguments":invalid}, check=False)["isError"]
             print("New window on another desktop, no activation or duplicate launch", flush=True)
             page = dict(pid=opened["pid"], window_id=handle, desktop_id=dest, label="Run")
+            internal = dict(page, document="chrome://new-tab-page/", label="Customize this page")
+            refused = call(driver, "tools/call", {"name":"lanes_invoke","arguments":internal}, check=False)
+            assert refused["isError"] and refused["structuredContent"]["sent"] is False
+            assert refused["structuredContent"]["automatic_foreground_retry"] is False
+            assert gui.GetWindowText(handle) == "Hidden launch test"
             wrong = dict(page, document="https://example.org/other")
             assert call(driver, "tools/call", {"name":"lanes_invoke","arguments":wrong}, check=False)["isError"]
             ambiguous = dict(page, document="https://example.org/", label="Duplicate")

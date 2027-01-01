@@ -88,12 +88,12 @@ sealed partial class Engine
         {
             _preparingAttention = false;
             if (Now - requested < 1 && CanShowAttention && Desktops.Current == from)
-                PrepareAttention(window, pid, from);
+                PrepareAttention(window, pid, from, requested);
         });
         return true;
     }
 
-    void PrepareAttention(IntPtr window, uint pid, Guid from)
+    void PrepareAttention(IntPtr window, uint pid, Guid from, double requested)
     {
         var target = new AttentionTarget(window, pid, Desktops.WindowDesktop(window));
         if (target.Desktop == from || !target.Present ||
@@ -104,7 +104,8 @@ sealed partial class Engine
         {
             _preparingAttention = false;
             if (_touchCapture != capture) return;
-            if (!capture.IsCompletedSuccessfully || !CanShowAttention || Desktops.Current != from || !target.Present)
+            if (Now - requested > 1.5 || !capture.IsCompletedSuccessfully || !CanShowAttention ||
+                Desktops.Current != from || !target.Present)
             {
                 DiscardTouchCapture();
                 return;
@@ -247,7 +248,7 @@ sealed partial class Engine
     void SwitchNow(SwitchState s)
     {
         if (s.Switched || (s.Outcome == Outcome.Next ? s.Next : s.Outcome == Outcome.Previous ? s.Previous : null) is not Guid to) return;
-        if (s.Attention is { } target && (Desktops.Current != s.From || !target.Present)) return;
+        if (s.Attention is { } target && (Now - s.SpringStart > 1.5 || Desktops.Current != s.From || !target.Present)) return;
         SwitchTo(to);
         _overlay.Place();
         s.Switched = true;

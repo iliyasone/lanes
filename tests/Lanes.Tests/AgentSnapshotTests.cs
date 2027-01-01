@@ -28,6 +28,37 @@ public class AgentSnapshotTests
     static AgentElement? Resolve(string tool, string args) =>
         AgentSnapshot.Resolve(tool, JsonNode.Parse(args)!.AsObject(), Snapshot());
 
+    [Theory]
+    [InlineData("chrome://new-tab-page/", null)]
+    [InlineData("ChRoMe://settings/", null)]
+    [InlineData("edge://newtab/", null)]
+    [InlineData("about:blank", null)]
+    [InlineData("chrome-extension://example/settings.html", null)]
+    [InlineData("https://example.org/", "mailto:example@example.org")]
+    [InlineData("https://example.org/", "custom-app://open")]
+    [InlineData("file:///C:/test.html", null)]
+    public void Browser_owned_actions_are_refused_before_lookup(string document, string? link)
+    {
+        var element = new AgentElement(document, "Customize this page", link);
+        Assert.Throws<BackgroundRefusal>(element.CheckBackground);
+    }
+
+    [Fact]
+    public void An_internal_page_cannot_be_activated_indirectly_with_tokens()
+    {
+        var state = AgentSnapshot.Read(JsonNode.Parse("""
+            {"snapshot_id":"s","elements_complete":true,"elements":[
+                {"element_index":0,"role":"Document","value":"chrome://new-tab-page/"},
+                {"element_index":1,"parent_index":0,"role":"Button","enabled":true,"element_token":"s:1",
+                    "label":"Customize this page","frame":{"x":1,"y":1,"w":40,"h":10}},
+                {"element_index":2,"parent_index":0,"role":"Edit","enabled":true,"element_token":"s:2"}]}
+            """)!.AsObject());
+        Assert.Throws<BackgroundRefusal>(() => AgentSnapshot.Resolve("click", new JsonObject { ["element_token"] = "s:1" }, state));
+        Assert.Throws<BackgroundRefusal>(() => AgentSnapshot.Resolve("set_value", new JsonObject { ["element_token"] = "s:2" }, state));
+        Assert.Throws<BackgroundRefusal>(() => AgentSnapshot.Resolve("run_steps",
+            JsonNode.Parse("""{"steps":[{"click":{"element_token":"s:1"}}]}""")!.AsObject(), state));
+    }
+
     [Fact]
     public void NamedClicksRetainDocumentDestinationAndBounds()
     {

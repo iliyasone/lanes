@@ -3,8 +3,24 @@ using System.Text.Json.Nodes;
 namespace Lanes.Core;
 
 public sealed record AgentFrame(int X, int Y, int W, int H);
+public sealed class BackgroundRefusal(string message) : InvalidOperationException(message);
+
 public sealed record AgentElement(string Document, string Label, string? Link, AgentFrame? Frame = null)
 {
+    // Browser-owned pages can focus a different native window (e.g. the New
+    // Tab page opens a browser side panel) even through an accessibility call.
+    // Match protocols, never a translated button caption or one special URL.
+    public static bool Web(string value) => Uri.TryCreate(value, UriKind.Absolute, out var url) &&
+        url.Scheme is "http" or "https" && url.Host.Length != 0;
+
+    public const string Refusal = "No input sent. Browser pages and links outside HTTP(S) can take focus. " +
+        "Leave them read-only in the background. Do not retry with another input method.";
+
+    public void CheckBackground()
+    {
+        if (!Web(Document) || Link != null && !Web(Link)) throw new BackgroundRefusal(Refusal);
+    }
+
     // Rows can reorder. Bounds can veto a moved control, never distinguish
     // between two actions with the same name and destination.
     public AgentElement ForLookup() => this with { Frame = null };
@@ -16,6 +32,7 @@ public sealed class AgentSnapshot
 {
     readonly Dictionary<string, AgentElement> _click = new();
     readonly HashSet<string> _edit = new();
+    readonly HashSet<string> _blocked = new();
     readonly long _created = Environment.TickCount64;
     readonly ulong? _revision;
     AgentSnapshot(ulong? revision) => _revision = revision;
@@ -58,6 +75,11 @@ public sealed class AgentSnapshot
             if (token != $"{state["snapshot_id"]}:{i}" || (bool?)row["enabled"] != true ||
                 (bool?)row["is_password"] == true) token = null;
             string? role = (string?)row["role"];
+            if (token != null && !AgentElement.Web(document))
+            {
+                snapshot._blocked.Add(token);
+                continue;
+            }
             if (role == "Edit" && token != null) { snapshot._edit.Add(token); continue; }
             if (role is not ("Button" or "Text" or "Hyperlink") ||
                 (string?)row["label"] is not { Length: > 0 } label) continue;
@@ -88,10 +110,15 @@ public sealed class AgentSnapshot
             throw new InvalidOperationException(Hint);
         if (args["ui_tree_revision"] != null && (ulong)args["ui_tree_revision"]! != snapshot._revision)
             throw new InvalidOperationException("stale_revision. Refresh get_window_state.");
+        if (snapshot._blocked.Contains(token)) throw new BackgroundRefusal(AgentElement.Refusal);
         if (name == "set_value" && snapshot._edit.Contains(token)) return null;
         if (name == "click" && (string?)args["button"] is null or "left" && (int?)args["count"] is null or 1 &&
             args["action"] == null && args["modifier"] == null && args["x"] == null && args["y"] == null &&
-            snapshot._click.TryGetValue(token, out var element)) return element;
+            snapshot._click.TryGetValue(token, out var element))
+        {
+            element.CheckBackground();
+            return element;
+        }
         throw new InvalidOperationException(Hint);
     }
 }

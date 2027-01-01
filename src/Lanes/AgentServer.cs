@@ -6,6 +6,12 @@ using Lanes.Core;
 
 namespace Lanes;
 
+sealed class DeliveryUncertain(string status, Exception? inner = null) : InvalidOperationException(
+    $"Window status {status}. Input may already have reached the app. Do not repeat it. Read the window again.", inner)
+{
+    public string Status => status;
+}
+
 // MCP stdio. Only an explicit attention request talks to the Lanes tray.
 static class AgentServer
 {
@@ -57,7 +63,7 @@ static class AgentServer
             "lanes_layout. Prefer empty_desktop_id. Check front_on_desktop. Does not duplicate a running app.",
             new { app = text, to_id = id }, ["app", "to_id"]);
         yield return Tool("lanes_invoke",
-            "Invoke a named off-desktop Chromium page control with Windows accessibility. Use the exact Document " +
+            "Invoke an HTTP(S) page control on another desktop. Browser-internal pages are read-only. Use the exact Document " +
             "value and button, switch or hyperlink label from get_window_state. For links supply the exact link value. " +
             "Works below the fold. Never uses the address bar, real pointer, extension or browser debugging.",
             new { window_id = number, pid = number, desktop_id = id, document = text, label = text, link = text },
@@ -88,6 +94,14 @@ static class AgentServer
         ["isError"] = error
     };
 
+    internal static JsonObject Failure(Exception e) => e switch
+    {
+        BackgroundRefusal => Result(new { error = e.Message, sent = false, automatic_foreground_retry = false }, true),
+        DeliveryUncertain uncertain => Result(new { error = e.Message, status = uncertain.Status,
+            delivery = "unknown", automatic_foreground_retry = false }, true),
+        _ => Result(new { error = e.Message, automatic_foreground_retry = false }, true)
+    };
+
     internal static JsonObject Call(string name, JsonObject args)
     {
         try
@@ -111,7 +125,7 @@ static class AgentServer
                 _ => throw new ArgumentException("Unknown Lanes tool.")
             });
         }
-        catch (Exception e) { return Result(new { error = e.Message }, true); }
+        catch (Exception e) { return Failure(e); }
     }
 
     internal static JsonObject? Reply(JsonObject request)

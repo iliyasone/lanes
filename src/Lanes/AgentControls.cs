@@ -86,11 +86,11 @@ static class AgentControls
                 uint message = action == "click" ? 0x00F5u /* BM_CLICK */ : 0x000Cu /* WM_SETTEXT */;
                 if (Send(c, message, IntPtr.Zero, (IntPtr)text, 0x22, 500, out IntPtr result) == IntPtr.Zero
                     || action == "set_value" && result == IntPtr.Zero)
-                    throw new InvalidOperationException("Delivery uncertain. Check state before retrying.");
+                    throw new DeliveryUncertain("control_timeout");
             }
         }
         if (guard.Status != "guarded")
-            throw new InvalidOperationException($"Window status {guard.Status}. Check state before retrying.");
+            throw new DeliveryUncertain(guard.Status);
         return new { control_id = c.ToInt64(), action, sent = true, status = guard.Status };
     }
 }
