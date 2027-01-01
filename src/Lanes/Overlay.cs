@@ -25,7 +25,7 @@ sealed class Overlay : NativeWindow
 
     internal static IntPtr Find()
     {
-        const uint style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        const uint style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         var h = IntPtr.Zero;
         while ((h = FindWindowEx(IntPtr.Zero, h, null, "Lanes")) != IntPtr.Zero)
             if ((GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64() & style) == style) break;

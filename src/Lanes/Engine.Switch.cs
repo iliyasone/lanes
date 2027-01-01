@@ -73,23 +73,38 @@ sealed partial class Engine
     }
 
     bool _preparingAttention;
+    bool CanShowAttention => Ready && !Busy && !Touching && !_overlay.Shown && _flights.Count == 0 && _switching.IsCompleted;
+
     bool RequestAttention(IntPtr window, uint pid)
     {
-        bool Idle() => Ready && !Busy && !Touching && !_overlay.Shown && _flights.Count == 0 && _switching.IsCompleted;
-        if (_preparingAttention || !Idle() || pid == 0 || window == IntPtr.Zero) return false;
-        var target = new AttentionTarget(window, pid, Desktops.WindowDesktop(window));
-        if (!target.Present) return false;
-        var from = Desktops.Current;
-        if (target.Desktop == from) return true;
-        if (_lanes.DirectionTo(from, target.Desktop) is not { } direction || !EnsureGfx()) return false;
+        if (_preparingAttention || !CanShowAttention || pid == 0 ||
+            GetWindowThreadProcessId(window, out uint owner) == 0 || owner != pid) return false;
+        // Explorer's desktop COM calls cannot run inside a synchronous
+        // SendMessage handler. Acknowledge receipt, then use the engine queue.
         _preparingAttention = true;
-        _current = from;
+        var from = _current;
+        double requested = Now;
+        Post(() =>
+        {
+            _preparingAttention = false;
+            if (Now - requested < 1 && CanShowAttention && Desktops.Current == from)
+                PrepareAttention(window, pid, from);
+        });
+        return true;
+    }
+
+    void PrepareAttention(IntPtr window, uint pid, Guid from)
+    {
+        var target = new AttentionTarget(window, pid, Desktops.WindowDesktop(window));
+        if (target.Desktop == from || !target.Present ||
+            _lanes.DirectionTo(from, target.Desktop) is not { } direction || !EnsureGfx()) return;
+        _preparingAttention = true;
         StartTouchCapture();
         _touchCapture!.ContinueWith(capture => Post(() =>
         {
             _preparingAttention = false;
             if (_touchCapture != capture) return;
-            if (!capture.IsCompletedSuccessfully || !Idle() || Desktops.Current != from || !target.Present)
+            if (!capture.IsCompletedSuccessfully || !CanShowAttention || Desktops.Current != from || !target.Present)
             {
                 DiscardTouchCapture();
                 return;
@@ -97,7 +112,6 @@ sealed partial class Engine
             AnimateSwitch(direction is Direction.Left or Direction.Right ? Axis.Horizontal : Axis.Vertical,
                 direction is Direction.Right or Direction.Down, target);
         }));
-        return true;
     }
 
     Outcome AnimateSwitch(Axis axis, bool next, AttentionTarget? attention = null)

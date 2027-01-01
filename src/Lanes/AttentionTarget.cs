@@ -30,8 +30,9 @@ readonly record struct AttentionTarget(IntPtr Window, uint Pid, Guid Desktop)
         try
         {
             var overlay = Overlay.Find();
-            if (overlay == IntPtr.Zero || Overlay.AttentionMessage == 0 ||
-                SendMessageTimeout(overlay, Overlay.AttentionMessage, Window, (IntPtr)Pid,
+            if (overlay == IntPtr.Zero || Overlay.AttentionMessage == 0)
+                throw new InvalidOperationException("The Lanes overlay was not found. Ask in the pinned chat.");
+            if (SendMessageTimeout(overlay, Overlay.AttentionMessage, Window, (IntPtr)Pid,
                     0x22 /* ABORTIFHUNG | ERRORONEXIT */, 1200, out var ok) == IntPtr.Zero || ok != 1)
                 throw new InvalidOperationException("Lanes is busy or unavailable. Leave focus alone and ask in the pinned chat.");
             for (int i = 0; i < 160; i++)
