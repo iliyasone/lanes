@@ -7,7 +7,8 @@ description: Use Computer Use on a Windows PC running Lanes. Work on another vir
 
 Start with `lanes_layout`. Use the Lanes connection for the entire job. A separate desktop shares the user's mouse, keyboard and focus.
 
-- **Choose a window.** Match the app, PID and window ID. Use the live rows and desktop IDs. Leave the user's active window and tabs alone. For a new window prefer an empty neighboring desktop. Use `lanes_launch` for a registered app. For an authorized separate launch, compare the map before and after and move only the new window with `lanes_move_window`. Verify `front_on_desktop` on its destination.
+- **Choose a window.** Match the app, PID and window ID on the live map. Leave the user's active window and tabs alone.
+- **Open in front on another desktop.** Prefer `empty_desktop_id`. Use `lanes_launch` for a registered app. For an authorized separate launch, compare the map before and after and move only the new window with `lanes_move_window`. Check `front_on_desktop`. If covered there, use the same desktop ID for both ends of the move and check again. Never take focus to uncover it.
 - **Work there.** Read the exact window. Send one immediate background action and verify its effect. For HTTP(S) pages use `lanes_invoke` or one fresh page token from a complete, unfiltered `get_window_state` with `tree_format: "elements"` and `full_output: true`. Leave browser settings and New Tab read-only. For native controls use `lanes_controls` and `lanes_control`.
 - **Keep focus with the user.** If the action could take focus, stop before input. Never bypass a refusal. After a timeout or `foreground_changed`, the action may already have succeeded. Stop and read the window again. Never repeat it automatically.
 - **Follow a move.** Find the same PID and window ID again. Discard old coordinates and tokens. Read its new state and continue there. If the user took over, pause input. Never move it back on your own.
