@@ -95,12 +95,26 @@ jobs:
           $desktops = if ($ids) { $ids.Length / 16 } else { 1 }
           "after uninstall: FourFingerLeft $($after.FourFingerLeft), ThreeFingerUp $($after.ThreeFingerUp), running $([bool](Get-Process Lanes -ErrorAction SilentlyContinue)), folder $(Test-Path 'C:\Program Files\Lanes'), tasks $((schtasks /Query /FO CSV | Select-String 'Lanes').Count), desktops $desktops"
           Copy-Item "$env:LOCALAPPDATA\Lanes\log.txt" demo/install-log.txt -ErrorAction SilentlyContinue
+          Get-Content demo/install-log.txt -ErrorAction SilentlyContinue
           $taskbarAfter = (Get-ItemProperty $adv).VirtualDesktopTaskbarFilter
           "after uninstall: taskbar filter $(if ($null -eq $taskbarAfter) { 'not set, as before' } else { $taskbarAfter })"
           if ($taskbarDuring -ne 0 -or $null -ne $taskbarAfter) { "taskbar check failed"; exit 1 }
           if (-not $running -or $during -ne 0 -or $after.FourFingerLeft -ne 4 -or $after.ThreeFingerUp -ne 2 -or $desktops -ne 1) { "install check failed"; exit 1 }
+      # If this fails (or a recording is unfinished), the frames are uploaded as they are.
+      - name: Pack the recorded frames, losslessly
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          pip install --disable-pip-version-check --only-binary :all: pillow==13.0.0
+          if ($LASTEXITCODE) { exit 1 }
+          python tests/test_pack_demo.py
+          if ($LASTEXITCODE) { exit 1 }
+          python scripts/pack-demo.py demo
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: demo
           path: demo/
+          # Both logs are also in the job's output, which GitHub keeps for 90 days.
+          retention-days: 7
