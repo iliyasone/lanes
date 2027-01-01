@@ -456,7 +456,7 @@ click it.
 - CI (`.github/workflows/ci.yml`) runs `Lanes.exe --demo` on a Windows runner set to dark
   theme at 1920×1080: it sets up desktops with sample windows, performs the swipes with
   made-up touchpad reports, checks that clicks pass through Lanes' window between swipes,
-  and uploads screenshots, recordings of two swipes and the log. It then installs Lanes, checks
+  and uploads screenshots, two recordings of swipes and the log. It then installs Lanes, checks
   it runs and holds the swipes, uninstalls it and checks the gestures and desktops are back.
   The uploaded `demo` is kept for 7 days (both logs stay in the job's output); the recordings
   are lossless animated WebP, packed by `scripts/pack-demo.py`. The runner has no
