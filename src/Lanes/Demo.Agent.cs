@@ -56,6 +56,7 @@ sealed class DemoAgent : IDisposable
         DeleteObject(dib);
         DeleteDC(mem);
         ReleaseDC(IntPtr.Zero, screen);
+        AgentWindows.Bind(_window, window, (uint)Environment.ProcessId);
         SetWindowPos(_window, GetWindow(window, 3 /* GW_HWNDPREV */), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 

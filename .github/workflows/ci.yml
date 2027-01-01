@@ -23,6 +23,7 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - run: dotnet test tests/Lanes.Tests -c Release
+      - run: python tests/test_t3_pin.py
       - name: Build
         run: dotnet publish src/Lanes -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o out
       - name: Screen at 1920x1080, like the laptop it is made for
@@ -66,6 +67,8 @@ jobs:
           Copy-Item "$env:LOCALAPPDATA\Lanes\log.txt" demo/ -ErrorAction SilentlyContinue
           Get-Content demo/log.txt -ErrorAction SilentlyContinue
           if (-not (Test-Path demo/4-overview-open.png)) { "screenshots missing"; exit 1 }
+          if (-not (Test-Path demo/agent-attention.png) -or -not (Select-String -Path demo/log.txt -Pattern 'agent handoff verified' -Quiet)) { "agent handoff failed"; exit 1 }
+          if (-not (Select-String -Path demo/log.txt -Pattern 'Chrome New Tab refused before dispatch, no foreground event' -Quiet)) { "Chrome background refusal failed"; exit 1 }
           if (-not (Select-String -Path demo/log.txt -Pattern 'click reached the window' -Quiet)) { "the overlay blocks clicks"; exit 1 }
           if (@(Select-String -Path demo/log.txt -Pattern "agent's cursor in .*: where it works").Count -ne 3) { "an agent's cursor is not shown where it works"; exit 1 }
           if (-not (Select-String -Path demo/log.txt -Pattern 'drag by keys: began, went to the desktop above, still held there, the window there got the file' -Quiet)) { "a dragged file does not go along with Win+Ctrl+arrows"; exit 1 }

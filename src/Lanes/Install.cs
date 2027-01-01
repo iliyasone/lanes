@@ -113,7 +113,12 @@ static class Install
     {
         foreach (var p in Process.GetProcessesByName("Lanes"))
             if (p.Id != Environment.ProcessId)
-                try { p.Kill(); p.WaitForExit(3000); } catch { }
+                try
+                {
+                    using var reservation = BackgroundWindow.ReserveProcess(p.Id, out bool available);
+                    if (available) { p.Kill(); p.WaitForExit(3000); }
+                }
+                catch { }
     }
 
     static void Schtasks(string args)

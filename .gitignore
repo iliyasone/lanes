@@ -2,4 +2,5 @@ bin/
 obj/
 out/
 demo/
+__pycache__/
 *.user

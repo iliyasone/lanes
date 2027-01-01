@@ -1,0 +1,4 @@
+interface:
+  display_name: "Lanes Computer Use"
+  short_description: "Work on another Windows desktop and hand it back"
+  default_prompt: "Use $lanes-computer-use to work in a separate window and bring me there only when a step needs my attention."

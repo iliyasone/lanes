@@ -5,6 +5,23 @@ public class AgentCursorsTests
 {
     const int W = 400, H = 300;
 
+    [Fact]
+    public void The_cursor_tracks_a_drag_across_monitors_until_the_next_action()
+    {
+        Assert.Equal((-3200, 100), AgentCursors.LayerOrigin(-1920, -40, 100, 10, -1180, 150));
+        Assert.Equal((-1920, -40), AgentCursors.LayerOrigin(-1920, -40, -1180, 150, -1180, 150));
+    }
+
+    [Theory]
+    [InlineData(true, false, false, false, true)]
+    [InlineData(true, false, true, false, false)]
+    [InlineData(true, false, true, true, true)]
+    [InlineData(false, false, false, true, false)]
+    [InlineData(true, true, false, false, false)]
+    [InlineData(true, true, true, true, false)]
+    public void A_cursor_stays_with_its_window(bool visible, bool minimized, bool cloaked, bool overview, bool shown) =>
+        Assert.Equal(shown, AgentCursors.ShowLayer(visible, minimized, cloaked, overview));
+
     static uint[] Picture(params (int X, int Y, int W, int H, uint Colour)[] blocks)
     {
         // Black and opaque, as Windows hands an empty window over.

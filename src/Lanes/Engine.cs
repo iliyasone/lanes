@@ -169,6 +169,7 @@ sealed partial class Engine : IGestureSink
             _overlay.MiddleUp += OnMiddleUp;
             _overlay.RightUp += OnRightUp;
             _overlay.OverviewAsked += ToggleOverview;
+            _overlay.AttentionAsked += RequestAttention;
             _touchpad = new Touchpad(OnFrame);
             _touchpad.Register(_msg.Handle);
             _awake = new Awake();
@@ -1506,12 +1507,7 @@ sealed partial class Engine : IGestureSink
         else
         {
             if (_switch is { Spring: null }) return;
-            BeginSwitch(axis);
-            var s = _switch!;
-            (outcome, double target, double speed) = s.Track.Key(next);
-            s.Outcome = outcome;
-            s.Spring = new Spring(0, speed, target, _tuning.SwitchResponse);
-            s.SpringStart = Now;
+            outcome = AnimateSwitch(axis, next);
         }
         Log.Write($"key {way}: {outcome}{(_overview != null ? " in the overview" : "")}");
     }

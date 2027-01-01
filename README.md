@@ -127,9 +127,18 @@ are on, in the middle: what is above and below you reads at a glance.
 [Cua Driver](https://github.com/trycua/cua) has a cursor of its own. The overview shows it on
 the picture of the desktop the agent works on, moving as the agent moves it, and on the window
 itself when that desktop's windows are the ones spread out. It goes about 15 seconds after the
-agent's last move, when the driver hides it.
+agent's last move, when the driver hides it. With the Lanes adapter, switching
+away hides the cursor along with its window. Drag the window across the screen
+or move it to another desktop and the cursor goes with it.
 
 ![An agent's orange cursor on the desktop it works on](docs/screenshots/4e-agent-cursor.png)
+
+**When an agent needs you.** Lanes can take you straight to the window with
+the usual slide. A small notice shows the calling thread and the step it
+needs from you. It lets clicks through and disappears on its own or when
+you leave the window.
+
+![A T3 thread asks for sign-in on the Research desktop](docs/screenshots/agent-attention.png)
 
 The icons on your desktop stay where they are as the fingers start and fade as the overview
 opens.
@@ -247,6 +256,123 @@ not yet tried on a real Windows 10 PC — with these differences:
 tells Windows to use them again at once), removes the desktops Lanes made — their windows move to one of yours — and
 removes Lanes and its Start entry. The log and settings stay in `%LOCALAPPDATA%\Lanes`.
 
+## Computer Use across desktops
+
+The [Computer Use skill](skills/lanes-computer-use/SKILL.md) covers working on a
+separate desktop and asking the user to take over.
+
+Run `Lanes.exe --mcp` as a standard user in your interactive Windows session for
+the seven Lanes tools over stdio. This mode has no network listener and does not
+start or install the tray app. It needs the layout the tray app saves. For a
+long-running server use a separate copy named `Lanes.Agent.exe` so updating or
+uninstalling the tray app doesn't stop the server.
+
+To use the same tools alongside [Cua Driver](https://github.com/trycua/cua),
+point your MCP client at `Lanes.Agent.exe --cua-mcp` in place of `cua-driver mcp`.
+The adapter starts the installed driver under
+`%LOCALAPPDATA%\Programs\Cua\cua-driver\bin` (tested with 0.76.8). It passes
+through `--grant existing-profile` only if you specify it. The native page
+actions below need no browser extension, debugging port or extra browser.
+
+1. Start with `lanes_layout`. Rows run top to bottom and windows have the same
+   `pid` and `window_id` as Cua. Each row's remembered desktop has offset zero.
+   Use the four neighbors for swipe destinations and the GUID for a move.
+   Desktop numbers can change. Titles are opt-in with `include_titles`. For a new
+   window, prefer `empty_desktop_id` when available. It counts windows of every
+   app even if you filter by process name.
+2. Use `lanes_move_window` to move a background window by source and destination
+   GUID. The foreground window and pinned windows are excluded. On another
+   desktop, a move or a launch raises the window without activating it. Use
+   the same GUID twice if a new window opened behind another one there.
+   Check `front_on_desktop` afterwards. An always-on-top window can still
+   cover it. Lanes leaves the current desktop's window order alone.
+3. On another desktop, `lanes_controls` lists ordinary Win32 push buttons and
+   writable text fields. Use `lanes_control` to click or replace text. For a
+   Chromium HTTP(S) page, use `lanes_invoke` with the exact document URL, label and,
+   for a link, destination. It calls buttons, switches and links through
+   Microsoft Active Accessibility. Verify the result before repeating an action.
+4. If the user moves your window, find the same ID and PID and refresh its
+   state. A targeted `get_window_state` reports the desktop again. A move
+   since that read can invalidate a pending click. Discard old coordinates
+   and tokens. Pause if the user takes over.
+
+When only the user can continue, stop input. In T3 Code, pin the calling
+thread with `t3_thread_organize` and check its pin with `t3_thread_list`.
+Call `lanes_request_attention` with `pid`, `window_id`, `desktop_id`,
+`thread_title` and a short `reason` in the user's language. Lanes slides
+directly to that desktop, brings the requested window forward and briefly
+shows the thread and the human step. It needs the running tray app. If the
+window moved or a gesture is in progress, refresh the map and leave focus
+alone. Remove only a pin you added, when the request ends.
+
+**Verified T3 pins.** For a shared T3 adapter, set `LANES_T3_PIN_CHECK` to the
+absolute path of [the pin verifier](scripts/verify-t3-pin.py). It needs Python
+3 on PATH. Beside it put a private `t3-hosts.json` mapping each trusted T3
+environment ID to its SSH route. An empty array selects the local PC.
+
+```json
+{
+  "11111111-1111-1111-1111-111111111111": [],
+  "22222222-2222-2222-2222-222222222222": ["workstation"]
+}
+```
+
+In this mode pass the current thread's `t3-thread://v2/…/…` URL from
+`t3_thread_list` as `lanes_thread` in place of `thread_title`. Copy the link
+literally, including any percent escapes in a delegated thread ID. The verifier
+reads the title and pin of that thread from T3's local SQLite projection in
+read-only mode. Remote checks use Python 3 over existing noninteractive SSH
+connections with known host keys. Set `LANES_T3_SSH` to an SSH executable
+such as Git for Windows' `usr\bin\ssh.exe` if the system client hangs when
+reading from a pipe. If the check fails, the window stays put.
+Visible Cua actions also need `lanes_thread`. Use `lanes_request_attention`
+for bringing a window forward. The agent manages the pin through T3's own
+tools. The verifier cannot change it.
+
+With Cua, supply both window identifiers for input. Send one immediate
+background action per call. Only read-only checks can share a `run_steps`
+batch, so that a swipe during a wait can't strand the rest of a batch on
+another desktop. Dragging and paced typing also require visible control.
+For off-desktop Chromium, read `get_window_state` with `tree_format: "elements"`,
+`full_output: true` and no query. Filtered and incomplete trees are for
+observation only. Use `lanes_invoke` for a unique named control on a long page,
+or click one top-level page token at a time from a complete tree. A click
+uses the same accessibility path as `lanes_invoke`. Chromium tokens also need
+a fresh `get_window_state` on the current desktop after a move, an action
+or a batch observation. A coordinate click, address bar edit or keyboard
+shortcut can activate the browser, so the adapter refuses these on another desktop.
+Page actions require an HTTP(S) document and HTTP(S) link destination. Internal
+pages such as Chrome's New Tab can focus browser panels even through accessibility.
+Those calls fail before dispatch with `sent: false`. Never bypass a refusal.
+
+The adapter requests background delivery and rejects automatic foreground
+fallback. Only for an explicitly requested visible action, set
+`lanes_allow_focus: true` on that call and `delivery_mode: "foreground"`
+where supported. Direct launches, scripts, replays and bringing a window
+forward also require this opt-in. It is a request flag, not an authorization
+boundary. This policy only covers calls through the adapter. On the current
+desktop the driver handles background delivery itself.
+
+For a new window, `lanes_launch` accepts a name from `background_apps` and
+another desktop's GUID. The list starts empty. Register only trusted programs
+that respect hidden startup and create one window in their own process.
+For example, in `%LOCALAPPDATA%\Lanes\agent-apps.json` or the file named by
+`LANES_AGENT_APPS`, put
+
+```json
+{
+  "Editor": { "path": "C:\\Tools\\Editor.exe", "arguments": ["--blank"] }
+}
+```
+
+Lanes requests a hidden start, registers the new window minimized and shows it
+without activation on the verified desktop. It refuses a second instance of
+a running program. Windows has one foreground window for the interactive
+desktop. Drawing other desktops does not give each a separate keyboard.
+An application can still raise a dialog, ignore startup hints or activate
+itself. A timeout or `foreground_changed` can occur **after** delivery.
+Stop and read the window again. Never repeat an uncertain action automatically.
+
 ## Updates
 
 Lanes checks GitHub Releases 30 seconds after start and every 4 hours. When there is a
@@ -278,8 +404,9 @@ click it.
   the same undocumented interface the Settings app uses. If a future Windows breaks that,
   open Settings → Touchpad once and Windows reloads them.
 - Windows' own Task View still sees one row of desktops.
-- With several agents at work at once in windows that overlap, all their cursors may show on the
-  desktop of the front one: their driver draws them in one window.
+- Cua draws all the cursors of one driver process in a single window. When
+  sessions share a driver, the last window the agent acts on determines which
+  desktop shows that layer. In the overview overlapping windows can share a cursor.
 - A window that is on every desktop ("Show this window on all desktops") gets its shadow back
   a moment after each switch.
 - The taskbar button of an app with several windows cannot be dragged to another place: Lanes
@@ -319,7 +446,10 @@ click it.
   `Lanes.Core` has the steps.
   `AgentWindows.cs` finds the agents' cursors in the driver's own see-through window, which it
   keeps right over the window its agent works in, and `Engine.Agents.cs` shows them in the
-  overview; `AgentCursors.cs` in `Lanes.Core` picks them out of its picture.
+  overview. `AgentCursors.cs` in `Lanes.Core` picks them out of its picture.
+  In the MCP adapter `CuaCursor.cs` tracks its own driver's layer by window ID
+  and process, moves it by the same distance as its target and clips it when
+  the target disappears.
   `AltTab.cs` is Alt+Tab, on a thread of its own: it takes its keys from the Win+Tab
   keyboard hook (`WinTab.cs`, which also takes Win+Ctrl+arrows), keeps the order apps were used in from a WinEvent hook, and
   draws its row of icons; `AppSwitch.cs` in `Lanes.Core` orders and groups the apps.
@@ -336,6 +466,10 @@ click it.
 dotnet test tests/Lanes.Tests
 dotnet publish src/Lanes -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o out
 ```
+
+On Windows, `python tests/windows-driver-smoke.py out/Lanes.exe` exercises
+disposable windows with the installed Cua Driver, pywin32 and at least two
+Lanes desktops. Run it without elevation.
 
 Builds on Linux too (`EnableWindowsTargeting`). A release is a tag `vX.Y.Z` matching
 `<Version>` in `src/Lanes/Lanes.csproj`; `.github/workflows/release.yml` builds and
