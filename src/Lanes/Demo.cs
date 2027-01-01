@@ -724,12 +724,19 @@ static class Demo
         var here = Desktops.All().First(d => d != there);
         Desktops.Switch(here);
         await Task.Delay(1600);
+        // The shell can retain the old foreground HWND on an empty desktop.
+        // Give the user a distinct, verifiably focused app for the experiment.
+        using var editor = new Form { Text = "Foreground test", Width = 480, Height = 300 };
+        editor.Show();
+        AppWindows.Activate(editor.Handle);
+        await Task.Delay(400);
         Native.GetWindowThreadProcessId(browser, out uint pid);
         var previous = GetForegroundWindow();
+        Log.Write($"New Tab setup: {Describe(browser)}, pid {pid}, shell reports current={Desktops.OnCurrent(browser)}, " +
+            $"cloaked={Native.CloakedByShell(browser)}, focused editor={previous == editor.Handle}");
         if (pid == 0 || Desktops.Current != here || Desktops.WindowDesktop(browser) != there ||
-            Desktops.OnCurrent(browser) || previous == browser || !Native.CloakedByShell(browser))
-            throw new Exception($"demo Chrome not on hidden desktop (current={Desktops.Current == here}," +
-                $" destination={Desktops.WindowDesktop(browser) == there}, cloaked={Native.CloakedByShell(browser)})");
+            previous != editor.Handle || !Native.CloakedByShell(browser) || Desktops.WindowDesktop(editor.Handle) != here)
+            throw new Exception("demo Chrome and the foreground editor must be on different desktops");
         bool activated = false;
         ForegroundEvent record = (_, _, _, _, _, _, _) => activated = true;
         var hook = SetWinEventHook(3, 3, IntPtr.Zero, record, pid, 0, 0);
@@ -748,6 +755,7 @@ static class Demo
             Log.Write("Chrome New Tab refused before dispatch, no foreground event");
         }
         finally { UnhookWinEvent(hook); GC.KeepAlive(record); }
+        editor.Close();
         Desktops.Switch(there);
         await Task.Delay(600);
     }

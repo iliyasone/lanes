@@ -47,6 +47,14 @@ sealed class BackgroundWindow : IDisposable
 
     BackgroundWindow(Process worker, IntPtr enabledOwner) => (_worker, _enabledOwner) = (worker, enabledOwner);
 
+    // Explorer's view of a window and its desktop ID can disagree during a
+    // switch. Never let a hidden frame reach the driver's same-desktop path.
+    public static bool Local(IntPtr h)
+    {
+        var desk = Desktops.WindowDesktop(h);
+        return desk != Guid.Empty && desk == Desktops.Current && Desktops.OnCurrent(h) && !Cloaked(h);
+    }
+
     public static BackgroundWindow? Acquire(AgentTarget target, IntPtr child = default, Guid? expected = null,
         bool currentOnly = false)
     {
@@ -59,7 +67,8 @@ sealed class BackgroundWindow : IDisposable
             throw new InvalidOperationException("Window moved. Refresh lanes_layout.");
         if (Desktops.OnCurrent(h))
         {
-            if (expected.HasValue || child != IntPtr.Zero) throw new InvalidOperationException("The user entered the target desktop.");
+            if (expected.HasValue || child != IntPtr.Zero || !Local(h))
+                throw new InvalidOperationException("Desktop changed. Refresh lanes_layout and get_window_state.");
             return null; // Leave same-desktop delivery to the driver.
         }
         if (currentOnly)

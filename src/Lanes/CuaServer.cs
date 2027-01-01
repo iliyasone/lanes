@@ -210,7 +210,7 @@ sealed class CuaServer : IDisposable
             {
                 var h = (IntPtr)current.Window;
                 return BackgroundWindow.Exclusive(h, () =>
-                    Native.GetWindowThreadProcessId(h, out uint pid) != 0 && pid == current.Pid && Desktops.OnCurrent(h)
+                    Native.GetWindowThreadProcessId(h, out uint pid) != 0 && pid == current.Pid && BackgroundWindow.Local(h)
                         ? Exchange() : Error(request, "Window moved. Refresh lanes_layout."));
             }
             reply = Exchange();
