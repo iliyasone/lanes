@@ -490,6 +490,10 @@ def exercise(exe, config):
             assert gui.GetWindowText(handle) == "Hidden launch test"
             wrong = dict(page, document="https://example.org/other")
             assert call(driver, "tools/call", {"name":"lanes_invoke","arguments":wrong}, check=False)["isError"]
+            nested = dict(page, document="https://example.org/", label="Contact")
+            refused = call(driver, "tools/call", {"name":"lanes_invoke","arguments":nested}, check=False)
+            assert refused["isError"] and "No matching link" in str(refused["content"])
+            assert gui.GetWindowText(handle) == "Hidden launch test"
             ambiguous = dict(page, document="https://example.org/", label="Duplicate")
             reply = call(driver, "tools/call", {"name":"lanes_invoke","arguments":ambiguous}, check=False)
             assert reply["isError"] and "More than one matching control" in str(reply["content"])

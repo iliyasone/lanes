@@ -60,6 +60,21 @@ public class AgentSnapshotTests
     }
 
     [Fact]
+    public void Text_inside_a_link_cannot_bypass_the_destination_check()
+    {
+        var state = AgentSnapshot.Read(JsonNode.Parse("""
+            {"snapshot_id":"s","elements_complete":true,"elements":[
+                {"element_index":0,"role":"Document","value":"https://example.org/"},
+                {"element_index":1,"parent_index":0,"role":"Hyperlink","enabled":true,"element_token":"s:1",
+                    "label":"Contact","value":"mailto:hello@example.org","frame":{"x":1,"y":1,"w":40,"h":10}},
+                {"element_index":2,"parent_index":1,"role":"Text","enabled":true,"element_token":"s:2",
+                    "label":"Contact","frame":{"x":1,"y":1,"w":40,"h":10}}]}
+            """)!.AsObject());
+        Assert.Throws<BackgroundRefusal>(() => AgentSnapshot.Resolve("click", new JsonObject { ["element_token"] = "s:1" }, state));
+        Assert.Throws<InvalidOperationException>(() => AgentSnapshot.Resolve("click", new JsonObject { ["element_token"] = "s:2" }, state));
+    }
+
+    [Fact]
     public void NamedClicksRetainDocumentDestinationAndBounds()
     {
         Assert.Equal(new AgentElement("https://example.org/", "Buy", "https://example.org/item", new(1,2,10,20)),

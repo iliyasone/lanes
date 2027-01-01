@@ -24,9 +24,10 @@ sealed class LaunchFixture : Form
         public override int GetChildCount() { return children.Length; }
         public override AccessibleObject GetChild(int i) { return i >= 0 && i < children.Length ? children[i] : null; }
         public override Rectangle Bounds { get { return new Rectangle(15, value == "Second" ? 50 : 15, 90, 20); } }
-        public override string Name { get { return !Button ? "Sample" : value == "Run" || value == "Switch" ? value : "Duplicate"; } }
+        public override string Name { get { return !Button ? "Sample" : value == "Run" || value == "Switch" || value == "Contact" ? value : "Duplicate"; } }
         public override string Value { get { return Button ? "" : value; } }
-        public override AccessibleRole Role { get { return value == "Switch" ? AccessibleRole.CheckButton :
+        public override AccessibleRole Role { get { return value.StartsWith("mailto:") ? AccessibleRole.Link :
+            value == "Contact" ? AccessibleRole.Text : value == "Switch" ? AccessibleRole.CheckButton :
             Button ? AccessibleRole.PushButton : AccessibleRole.Document; } }
         public override string DefaultAction { get { return Button ? "press" : ""; } }
         public override void DoDefaultAction()
@@ -61,6 +62,7 @@ sealed class LaunchFixture : Form
         // The iframe has its own Run. Two rows have identically labeled buttons.
         var doc = new Node(this, "https://example.org/", new Node(this, "Run"),
             new Node(this, "https://example.net/", new Node(this, "Run")),
+            new Node(this, "mailto:hello@example.org", new Node(this, "Contact")),
             new Node(this, "First"), new Node(this, "Second"), new Node(this, "Switch"));
         handler = delegate(IntPtr h, int msg, IntPtr wp, IntPtr lp)
         {

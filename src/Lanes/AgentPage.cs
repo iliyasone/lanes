@@ -68,13 +68,17 @@ static class AgentPage
             if (++visited > 6000 || depth > 55 || clock.ElapsedMilliseconds > 12000)
                 throw new InvalidOperationException("Accessible page is too large or slow. No action sent.");
             // An embedded document has its own URL and may be a different origin.
-            if (depth > 0 && Convert.ToInt32(e.get_accRole(0)) == Document) return;
+            int role = Convert.ToInt32(e.get_accRole(0));
+            if (depth > 0 && role == Document) return;
             if (Matches(e, identity))
             {
                 if (found != null) throw new InvalidOperationException("More than one matching control. Choose a unique action.");
                 found = e;
                 return;
             }
+            // Text inside a link can have its own default action. It cannot
+            // stand in for the link and bypass its destination check.
+            if (role == Link) return;
             int count = e.accChildCount;
             if (count == 0) return;
             if (count < 0 || count > 6000 - visited) throw new InvalidOperationException("Too many child controls.");

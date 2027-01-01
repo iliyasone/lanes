@@ -52,6 +52,9 @@ public sealed class AgentSnapshot
             string? url = null;
             for (int depth = 0; depth < 65; depth++)
             {
+                // A link's child can inherit its action without carrying its URL.
+                // Only the link itself can be addressed, with its destination.
+                if (depth > 0 && (string?)node["role"] == "Hyperlink") return null;
                 if ((string?)node["role"] == "Document")
                 {
                     // The renderer lookup addresses the outer document only.

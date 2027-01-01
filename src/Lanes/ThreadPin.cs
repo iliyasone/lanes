@@ -14,7 +14,7 @@ static class ThreadPin
     internal static bool Required => Check != null;
     internal const string Link = "lanes_thread";
     internal const string Hint = "Pin the calling T3 thread with t3_thread_organize first. " +
-        "Pass its t3-thread:// link from t3_thread_list. Keep existing pins. Release your own pin when done.";
+        "Pass the bare t3-thread:// URL from t3_thread_list. Keep existing pins. Release your own pin when done.";
     internal static readonly object Schema = new { type = "string", description = Hint };
 
     internal static string Title(JsonObject args)
